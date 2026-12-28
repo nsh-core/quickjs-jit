@@ -1,7 +1,7 @@
 #[cfg(feature = "futures")]
 use core::{
     future::Future,
-    pin::pin,
+    pin::Pin,
     task::{Context as PollContext, Poll, Waker},
 };
 
@@ -456,19 +456,17 @@ impl<'js> Ctx<'js> {
         if opaque.has_spawner() {
             unsafe { opaque.push(future) }
         } else {
-            self.spawn_job(future)
+            self.spawn_job(Box::pin(future))
         }
     }
 
-    /// Polls `future` once, in a job of its own.
+    /// Polls `future` once, in a job of its own. Boxed, so that a host with an executor does not
+    /// carry a copy of this for every future it spawns.
     #[cfg(feature = "futures")]
-    fn spawn_job<F>(&self, future: F)
-    where
-        F: Future<Output = ()> + 'js,
-    {
+    fn spawn_job(&self, mut future: Pin<Box<dyn Future<Output = ()> + 'js>>) {
         let job = move |ctx: Ctx<'js>| -> Result<()> {
             let mut poll = PollContext::from_waker(Waker::noop());
-            match pin!(future).poll(&mut poll) {
+            match future.as_mut().poll(&mut poll) {
                 Poll::Ready(()) => Ok(()),
                 Poll::Pending => Err(Exception::throw_internal(
                     &ctx,
