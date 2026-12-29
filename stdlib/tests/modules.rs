@@ -1,5 +1,5 @@
 use quickjs_jit_stdlib as stdlib;
-use rquickjs::{CatchResultExt, Context, Ctx, Function, Module, Runtime};
+use rquickjs::{CatchResultExt, Context, Ctx, Exception, Function, Module, Runtime};
 
 fn evaluate(source: &str) {
     let runtime = Runtime::new().unwrap();
@@ -413,8 +413,7 @@ async fn crypto_errors_have_their_names() {
     }
 }
 
-/// An error may replace another, such as that of a missing JWK field: the host's
-/// `DOMException` is called with none pending.
+/// An error may replace one pending: the host's `DOMException` is called with none.
 #[tokio::test]
 async fn host_dom_exceptions_are_made_with_no_exception_pending() {
     let runtime = rquickjs::AsyncRuntime::new().unwrap();
@@ -427,6 +426,11 @@ async fn host_dom_exceptions_are_made_with_no_exception_pending() {
             stdlib::init(&ctx).unwrap();
             let pending = Function::new(ctx.clone(), |ctx: Ctx<'_>| ctx.has_exception()).unwrap();
             ctx.globals().set("pending", pending).unwrap();
+            let replace = Function::new(ctx.clone(), |ctx: Ctx<'_>| -> rquickjs::Result<()> {
+                let _ = Exception::throw_message(&ctx, "replaced");
+                Err(stdlib::exceptions::DOMException::data_error(&ctx, "new"))
+            });
+            ctx.globals().set("replace", replace.unwrap()).unwrap();
             Module::evaluate(
                 ctx.clone(),
                 "pending",
@@ -435,9 +439,9 @@ async fn host_dom_exceptions_are_made_with_no_exception_pending() {
                 globalThis.DOMException = class extends Error {
                     constructor(message, name) { seen.push(pending()); super(message); this.name = name; }
                 };
-                const error = await crypto.subtle.importKey('jwk', { kty: 'oct' }, { name: 'AES-GCM' }, true, ['encrypt'])
-                    .then(() => 'imported', (error) => error);
-                if (error.name !== 'DataError' || String(seen) !== 'false') throw Error(`${error}, pending: ${seen}`);
+                let error;
+                try { replace(); } catch (thrown) { error = thrown; }
+                if (error?.name !== 'DataError' || String(seen) !== 'false') throw Error(`${error}, pending: ${seen}`);
             "#,
             )
             .unwrap()
@@ -518,4 +522,120 @@ async fn hostile_arguments_throw() {
             same('HMAC', await imported(hmac, 'HS256', 'sign'), 'secret');
         "#).unwrap().into_future::<()>().await.catch(&ctx).unwrap();
     }).await;
+}
+
+/// `importKey` accepts what WebCrypto does and refuses the rest with a `DataError` that says why.
+#[tokio::test]
+async fn keys_are_imported_as_webcrypto_has_it() {
+    let runtime = rquickjs::AsyncRuntime::new().unwrap();
+    runtime
+        .set_loader(stdlib::resolver(), stdlib::loader())
+        .await;
+    let context = rquickjs::AsyncContext::full(&runtime).await.unwrap();
+    context.async_with(async |ctx| {
+        stdlib::init(&ctx).unwrap();
+        Module::evaluate(ctx.clone(), "imports", r#"
+            const failures = [];
+            const same = (what, got, expected) => {
+                if (got !== expected) failures.push(`${what}: ${got}, not ${expected}`);
+            };
+            const result = (format, data, algorithm, usage) => crypto.subtle.importKey(format, data, algorithm, true, [usage])
+                .then((key) => key.type, (error) => `${error.name}: ${error.message}`);
+            const refused = async (what, text, ...args) => {
+                const got = await result(...args);
+                if (!got.startsWith('DataError: ') || !got.includes(text)) failures.push(`${what}: ${got}, not a DataError with ${text}`);
+            };
+            const encoded = (length) => Buffer.alloc(length, 7).toString('base64').replaceAll('=', '');
+            const oct = (length, alg) => ({ kty: 'oct', k: encoded(length), alg });
+
+            // `alg` is optional; a wrong one is refused.
+            for (const [name, usage] of [['CBC', 'encrypt'], ['CTR', 'encrypt'], ['GCM', 'encrypt'], ['KW', 'wrapKey']]) {
+                const algorithm = { name: `AES-${name}` };
+                for (const length of [16, 24, 32]) {
+                    const alg = `A${length * 8}${name}`;
+                    same(`${alg} without alg`, await result('jwk', { kty: 'oct', k: encoded(length) }, algorithm, usage), 'secret');
+                    same(alg, await result('jwk', oct(length, alg), algorithm, usage), 'secret');
+                    await refused(`${alg} for another length`, alg, 'jwk', oct(length, `A${length === 16 ? 256 : 128}${name}`), algorithm, usage);
+                    await refused(`${alg} without its mode`, alg, 'jwk', oct(length, `A${length * 8}`), algorithm, usage);
+                }
+            }
+            for (const [hash, alg] of [['SHA-1', 'HS1'], ['SHA-256', 'HS256'], ['SHA-384', 'HS384'], ['SHA-512', 'HS512']]) {
+                const algorithm = { name: 'HMAC', hash };
+                same(`${alg} without alg`, await result('jwk', { kty: 'oct', k: encoded(5) }, algorithm, 'sign'), 'secret');
+                same(alg, await result('jwk', oct(5, alg), algorithm, 'sign'), 'secret');
+                await refused(`${alg} for another hash`, alg, 'jwk', oct(5, alg === 'HS1' ? 'HS256' : 'HS1'), algorithm, 'sign');
+            }
+
+            // RSA-OAEP's name with SHA-1 has no suffix; earlier versions exported one.
+            const oaep = (alg, hash) => crypto.subtle.importKey('jwk', { kty: 'RSA', n: encoded(256), e: 'AQAB', alg },
+                { name: 'RSA-OAEP', hash }, true, ['encrypt']);
+            for (const [alg, hash, exported] of [['RSA-OAEP', 'SHA-1'], ['RSA-OAEP-1', 'SHA-1', 'RSA-OAEP'], ['RSA-OAEP-256', 'SHA-256']]) {
+                const got = await oaep(alg, hash).then((key) => crypto.subtle.exportKey('jwk', key)).then((jwk) => jwk.alg, String);
+                same(`${alg} with ${hash}`, got, exported ?? alg);
+            }
+            same('RSA-OAEP with SHA-256', await oaep('RSA-OAEP', 'SHA-256').catch((error) => error.name), 'DataError');
+
+            // An AES key has 16, 24 or 32 bytes: not 8208, whose bits are 128 modulo 65536.
+            for (const length of [0, 15, 33, 8208]) {
+                await refused(`AES raw ${length}`, '128, 192 or 256', 'raw', Buffer.alloc(length), { name: 'AES-GCM' }, 'encrypt');
+                await refused(`AES jwk ${length}`, '128, 192 or 256', 'jwk', oct(length), { name: 'AES-GCM' }, 'encrypt');
+            }
+
+            // The text names the field.
+            const ec = { name: 'ECDSA', namedCurve: 'P-256' }, rsa = { name: 'RSA-PSS', hash: 'SHA-256' };
+            const missing = (field, data, algorithm, usage) =>
+                refused(`${algorithm.name} without ${field}`, `'${field}'`, 'jwk', data, algorithm, usage);
+            await missing('k', { kty: 'oct' }, { name: 'AES-GCM' }, 'encrypt');
+            await missing('kty', { k: encoded(16) }, { name: 'HMAC', hash: 'SHA-256' }, 'sign');
+            await missing('crv', { kty: 'EC' }, ec, 'verify');
+            await missing('y', { kty: 'EC', crv: 'P-256', x: encoded(32) }, ec, 'verify');
+            await missing('e', { kty: 'RSA', n: encoded(256) }, rsa, 'verify');
+            await missing('x', { kty: 'OKP', crv: 'Ed25519' }, { name: 'Ed25519' }, 'verify');
+            for (const field of ['k', 'alg']) {
+                await refused(`${field} that is not a string`, `'${field}' parameter must be a string`,
+                    'jwk', { ...oct(16, 'A128GCM'), [field]: 5 }, { name: 'AES-GCM' }, 'encrypt');
+            }
+            await refused('k that is not base64url', '', 'jwk', { kty: 'oct', k: '*' }, { name: 'AES-GCM' }, 'encrypt');
+            // The ML algorithms need `alg`: `kty` is AKP for all of them.
+            await missing('alg', { kty: 'AKP', pub: encoded(1312) }, { name: 'ML-DSA-44' }, 'verify');
+            await missing('alg', { kty: 'AKP', pub: encoded(800) }, { name: 'ML-KEM-512' }, 'encapsulateKey');
+            // A getter's own error stays.
+            same('getter', await result('jwk', { kty: 'oct', get k() { throw RangeError('mine'); } }, { name: 'AES-GCM' }, 'encrypt'), 'RangeError: mine');
+
+            // Bytes that are not a key.
+            const x25519 = Buffer.from('302e020100300506032b656e04220421' + '07'.repeat(32), 'hex');
+            await refused('X25519 pkcs8', '', 'pkcs8', x25519, { name: 'X25519' }, 'deriveBits');
+            for (const bytes of [Buffer.alloc(0), Buffer.from([1, 2, 3]), Buffer.alloc(300, 0x30)]) {
+                for (const name of ['RSASSA-PKCS1-v1_5', 'RSA-PSS', 'RSA-OAEP']) {
+                    const algorithm = { name, hash: 'SHA-256' }, oaep = name === 'RSA-OAEP';
+                    await refused(`${name} pkcs8`, '', 'pkcs8', bytes, algorithm, oaep ? 'decrypt' : 'sign');
+                    await refused(`${name} spki`, '', 'spki', bytes, algorithm, oaep ? 'encrypt' : 'verify');
+                }
+            }
+
+            if (failures.length) throw Error(`\n${failures.join('\n')}`);
+        "#).unwrap().into_future::<()>().await.catch(&ctx).unwrap();
+    }).await;
+}
+
+/// `buffer.copy` within one buffer moves the bytes as if through a copy of them.
+#[test]
+fn copies_may_overlap() {
+    evaluate(
+        r#"
+        import { Buffer } from 'buffer';
+        for (const size of [8, 64, 4096]) {
+            const bytes = Array.from({ length: size }, (_, i) => i * 31 & 255);
+            for (const [to, from] of [[0, 1], [1, 0], [0, size / 2], [size / 2 - 1, 0], [0, 0]]) {
+                const buffer = Buffer.from(bytes);
+                const expected = new Uint8Array(bytes);
+                const count = Math.min(size - to, size - from);
+                expected.set(bytes.slice(from, from + count), to);
+                const copied = buffer.copy(buffer, to, from);
+                if (copied !== count || buffer.join() !== expected.join())
+                    throw Error(`${size}: ${from} to ${to}, ${copied}`);
+            }
+        }
+    "#,
+    );
 }

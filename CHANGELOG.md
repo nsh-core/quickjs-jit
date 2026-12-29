@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   host's own `DOMException`, or without one an `Error` (#84).
 - stdlib: `crypto.subtle.importKey` rejects a key made for another algorithm or hash, such as a JWK with
   another `alg`, with a `DataError`. It was a `TypeMismatchError` (#84).
+- stdlib: `crypto.subtle.importKey` accepts an AES or HMAC JWK without `alg`, which is optional, and an
+  RSA-OAEP JWK for SHA-1, whose `alg` is `RSA-OAEP`. `exportKey` writes that name instead of `RSA-OAEP-1` (#85).
+- stdlib: `crypto.subtle.importKey` rejects an AES JWK whose `alg` is not for the key's length, and AES
+  data that is not 16, 24 or 32 bytes: 8208 bytes were taken as a 128-bit key (#85).
+- stdlib: `crypto.subtle.importKey` throws a `DataError` for data that is not an RSA or X25519 key, and names
+  the field that a JWK lacks (#85).
 
 ## quickjs-jit 0.15.4 - 2026-12-29
 

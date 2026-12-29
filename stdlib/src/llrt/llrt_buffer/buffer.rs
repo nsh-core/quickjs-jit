@@ -408,8 +408,15 @@ fn copy<'js>(
         if target_start <= target_bytes.len() {
             copyable_length = (source_end - source_start).min(target_bytes.len() - target_start);
 
-            target_bytes[target_start..target_start + copyable_length]
-                .copy_from_slice(&source_bytes[source_start..source_start + copyable_length]);
+            // SAFETY: both ranges are in bounds and no JS runs here. They may overlap, as the
+            // target may view the same buffer.
+            unsafe {
+                ptr::copy(
+                    source_bytes.as_ptr().add(source_start),
+                    target_bytes.as_mut_ptr().add(target_start),
+                    copyable_length,
+                );
+            }
         }
     }
 
