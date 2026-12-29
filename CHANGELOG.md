@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shared one bucket, so 1,000 of them made each lookup about 20 times slower than it is now; objects
   and symbols used 1 bucket in 16 (#34, after quickjs-ng
   [#1815](https://github.com/quickjs-ng/quickjs/pull/1815) by Gabriel Elkind).
+- With automatic tiering, the JIT no longer copies all call feedback for every function that is
+  not ready to be recompiled. The copies grew with the number of functions times the number of call
+  sites, and stalled programs with hundreds of warm functions (#38).
 
 ### Fixed
 
