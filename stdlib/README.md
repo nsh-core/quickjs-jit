@@ -37,7 +37,9 @@ context.with(|ctx| {
 # Ok::<(), rquickjs::Error>(())
 ```
 
-The host owns Tokio execution and QuickJS job polling for asynchronous APIs. Rust
+The host owns Tokio execution and QuickJS job polling for asynchronous APIs. On a plain
+`Runtime` it only has to run the pending jobs: `crypto.subtle`, `crypto.randomFill`, `Blob`
+and the callback forms of `zlib` never wait. Timers do, and need an `AsyncRuntime`. Rust
 1.89 or newer is required. The `parallel` feature forwards to `rquickjs`.
 
 Local patches (listed in `UPSTREAM.json`):

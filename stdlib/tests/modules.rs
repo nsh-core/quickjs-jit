@@ -76,6 +76,42 @@ async fn async_blob_crypto_and_compression_use_the_host_executor() {
     }).await;
 }
 
+/// A host without an executor has the same functions: their work never waits, so it runs in the
+/// jobs the host pumps anyway.
+#[test]
+fn async_blob_crypto_and_compression_run_without_an_executor() {
+    let runtime = Runtime::new().unwrap();
+    runtime.set_loader(stdlib::resolver(), stdlib::loader());
+    let context = Context::full(&runtime).unwrap();
+    let evaluated = context.with(|ctx| {
+        stdlib::init(&ctx).unwrap();
+        let promise = Module::evaluate(ctx.clone(), "sync-host", r#"
+            import { randomFill } from 'crypto';
+            import { gzip, gunzip } from 'zlib';
+            const call = (f, ...args) => new Promise((resolve, reject) => f(...args, (error, value) => error ? reject(error) : resolve(value)));
+            const text = 'async standard modules';
+            if (await new Blob([text]).text() !== text) throw Error('Blob.text');
+            const digest = await crypto.subtle.digest('SHA-256', Buffer.from('abc'));
+            if (Buffer.from(digest).toString('hex') !== 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad') throw Error('subtle.digest');
+            const compressed = await call(gzip, Buffer.from(text));
+            if ((await call(gunzip, compressed)).toString() !== text) throw Error('gunzip');
+            const error = await call(gunzip, compressed, { maxOutputLength: 4 }).catch((error) => error);
+            if (!(error instanceof RangeError)) throw Error(`gunzip past its limit: ${error}`);
+            const filled = new Uint8Array(32);
+            await call(randomFill, filled);
+            if (filled.every((byte) => byte === 0)) throw Error('randomFill');
+        "#).unwrap();
+        rquickjs::Persistent::save(&ctx, promise)
+    });
+    while runtime.is_job_pending() {
+        runtime.execute_pending_job().unwrap();
+    }
+    context.with(|ctx| {
+        let promise = evaluated.restore(&ctx).unwrap();
+        promise.finish::<()>().catch(&ctx).unwrap();
+    });
+}
+
 /// Buffer bytes come from QuickJS's allocator, so the runtime's memory limit
 /// bounds them: a Buffer larger than the limit throws instead of growing the
 /// process.

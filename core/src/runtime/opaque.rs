@@ -148,6 +148,11 @@ impl<'js> Opaque<'js> {
     }
 
     #[cfg(feature = "futures")]
+    pub fn has_spawner(&self) -> bool {
+        self.spawner.is_some()
+    }
+
+    #[cfg(feature = "futures")]
     fn spawner(&self) -> &UnsafeCell<Spawner> {
         self.spawner
             .as_ref()

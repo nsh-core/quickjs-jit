@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index d4c70ce..07c290b 100644
+index 9f4c0c3..a7b2070 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -4949,14 +4949,13 @@ static JSAtom __JS_NewAtom(JSRuntime *rt, JSString *str, int atom_type)

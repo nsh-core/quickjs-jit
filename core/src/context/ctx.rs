@@ -1,5 +1,9 @@
 #[cfg(feature = "futures")]
-use core::future::Future;
+use core::{
+    future::Future,
+    pin::Pin,
+    task::{Context as PollContext, Poll, Waker},
+};
 
 use alloc::{boxed::Box, ffi::CString, vec::Vec};
 use core::{
@@ -14,7 +18,7 @@ use core::{
 use std::{fs, path::Path, string::String as StdString};
 
 #[cfg(feature = "futures")]
-use crate::AsyncContext;
+use crate::{function::OnceFn, AsyncContext, Exception};
 use crate::{
     markers::Invariant,
     qjs,
@@ -438,13 +442,44 @@ impl<'js> Ctx<'js> {
     }
 
     /// Spawn future using configured async runtime
+    ///
+    /// A [`Runtime`](crate::Runtime) has no executor. There the future runs as a pending job, so
+    /// it must finish without waiting. One that has to wait needs an
+    /// [`AsyncRuntime`](crate::AsyncRuntime): it is dropped, and the job throws.
     #[cfg(feature = "futures")]
     #[cfg_attr(feature = "doc-cfg", doc(cfg(feature = "futures")))]
     pub fn spawn<F>(&self, future: F)
     where
         F: Future<Output = ()> + 'js,
     {
-        unsafe { self.get_opaque().push(future) }
+        let opaque = unsafe { self.get_opaque() };
+        if opaque.has_spawner() {
+            unsafe { opaque.push(future) }
+        } else {
+            self.spawn_job(Box::pin(future))
+        }
+    }
+
+    /// Polls `future` once, in a job of its own. Boxed, so that a host with an executor does not
+    /// carry a copy of this for every future it spawns.
+    #[cfg(feature = "futures")]
+    fn spawn_job(&self, mut future: Pin<Box<dyn Future<Output = ()> + 'js>>) {
+        let job = move |ctx: Ctx<'js>| -> Result<()> {
+            let mut poll = PollContext::from_waker(Waker::noop());
+            match future.as_mut().poll(&mut poll) {
+                Poll::Ready(()) => Ok(()),
+                Poll::Pending => Err(Exception::throw_internal(
+                    &ctx,
+                    "an async function that waits needs an async runtime",
+                )),
+            }
+        };
+        let queued = Function::new(self.clone(), OnceFn::new(job)).and_then(|job| job.defer(()));
+        // Only a full heap refuses the job. Nothing here can report that, and the exception must
+        // not stay behind for unrelated code to find.
+        if queued.is_err() {
+            self.catch();
+        }
     }
 
     /// Create a new `Ctx` from a pointer to the context and a invariant lifetime.
@@ -605,6 +640,69 @@ mod test {
 
             assert_eq!("bar".to_string(), res);
         })
+    }
+
+    /// Without an executor a future runs in a job: after the call that made it, before
+    /// `execute_pending_job` runs out, and as an exception rather than a panic if it waits.
+    #[cfg(feature = "futures")]
+    #[test]
+    fn spawn_runs_in_a_job_of_a_sync_runtime() {
+        use crate::{
+            function::{Async, Func},
+            Context, Runtime,
+        };
+
+        let runtime = Runtime::new().unwrap();
+        let ctx = Context::full(&runtime).unwrap();
+        ctx.with(|ctx| {
+            let globals = ctx.globals();
+            globals
+                .set("double", Func::from(Async(async |x: i32| x * 2)))
+                .unwrap();
+            globals
+                .set("wait", Func::from(Async(core::future::pending::<()>)))
+                .unwrap();
+            ctx.eval::<(), _>(
+                r#"
+                    globalThis.log = [];
+                    double(21).then((x) => log.push(x));
+                    wait().then(() => log.push("waited"));
+                    log.push("called");
+                "#,
+            )
+            .unwrap();
+        });
+        let mut errors = 0;
+        while runtime.is_job_pending() {
+            errors += usize::from(runtime.execute_pending_job().is_err());
+        }
+        assert_eq!(errors, 1);
+        ctx.with(|ctx| {
+            let log: String = ctx.eval("log.join()").unwrap();
+            assert_eq!(log, "called,42");
+        });
+    }
+
+    /// A future nobody ran is dropped with the runtime, with the values it holds.
+    #[cfg(feature = "futures")]
+    #[test]
+    fn a_spawned_job_that_never_runs_is_freed() {
+        use crate::{Context, Function, Runtime};
+        use std::rc::Rc;
+
+        let held = Rc::new(());
+        let runtime = Runtime::new().unwrap();
+        let ctx = Context::full(&runtime).unwrap();
+        ctx.with(|ctx| {
+            let (held, callback) = (held.clone(), ctx.eval::<Function, _>("() => {}").unwrap());
+            ctx.spawn(async move {
+                callback.call::<_, ()>(()).unwrap();
+                drop(held);
+            });
+        });
+        assert_eq!(Rc::strong_count(&held), 2);
+        drop((ctx, runtime));
+        assert_eq!(Rc::strong_count(&held), 1);
     }
 
     #[test]

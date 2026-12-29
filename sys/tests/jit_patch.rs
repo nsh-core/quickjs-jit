@@ -95,6 +95,7 @@ fn copy_patches(destination: &std::path::Path) {
         "0061-for-await-using-sync.patch",
         "0062-bytecode-module-resolution.patch",
         "0063-young-collections.patch",
+        "0064-out-of-memory-leaks.patch",
         "0065-slice-atoms-keep-parent.patch",
         "0066-cheaper-record-release.patch",
     ] {

@@ -43,6 +43,10 @@ pub enum PromiseHookType {
 pub struct Promise<'js>(pub(crate) Object<'js>);
 
 impl<'js> Promise<'js> {
+    /// Create a JavaScript promise that settles with the result of `future`.
+    ///
+    /// The future runs with [`Ctx::spawn`]. On a [`Runtime`](crate::Runtime) it must therefore
+    /// finish without waiting: the promise of one that waits never settles.
     #[cfg_attr(feature = "doc-cfg", doc(cfg(feature = "futures")))]
     #[cfg(feature = "futures")]
     pub fn wrap_future<F, R>(ctx: &Ctx<'js>, future: F) -> Result<Self>
