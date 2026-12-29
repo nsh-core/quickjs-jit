@@ -73,9 +73,19 @@ zlib = crates["llrt_zlib"][1]["features"]
 zlib["compression-rust"] = [f for f in zlib["compression-rust"] if "zstd" not in f]
 zlib["compression-c"].append("zstd")
 zlib["zstd"] = ["llrt_compression/zstd-rust"]
+# rsa 0.10.0-rc.19 is affected by RUSTSEC-2023-0071 (Marvin attack): use 0.10.0 as
+# LLRT does since awslabs/llrt#1899 (`sha2` is always on there, PKCS#1 v1.5 is a feature).
+rsa = crates["llrt_crypto"][1]["dependencies"]["rsa"]
+rsa["version"] = "0.10.0"
+rsa["features"] = ["std", "encoding", "pkcs1v15"]
 
 SOURCE_PATCHES = {
     # (file, old, new): every `old` must occur exactly once.
+    # rsa 0.10.0 deprecates the `Rsa*Key` aliases.
+    "modules/llrt_crypto/src/provider/rust/mod.rs": [
+        ("Pkcs1v15Sign, RsaPrivateKey, RsaPublicKey,",
+         "Pkcs1v15Sign, PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey,"),
+    ],
     "modules/llrt_zlib/src/lib.rs": [
         ("mod zstd;", '#[cfg(feature = "zstd")]\nmod zstd;'),
         ("use self::zstd::", '#[cfg(feature = "zstd")]\nuse self::zstd::'),

@@ -174,7 +174,7 @@ mod map_keys {
 
                     // An integer meets itself computed as a double.
                     const asDouble = new Float64Array(1);
-                    for (const base of [0, 5000, 300000, 2 ** 20, 2 ** 31 - n, -n]) {
+                    for (const base of [0, 5000, 300000, 2 ** 20, 2 ** 16 - n / 2, -(2 ** 16) - n / 2, 2 ** 31 - n, -n]) {
                         const m = new Map();
                         for (let i = base; i < base + n; i++) m.set(i, i);
                         for (let i = base; i < base + n; i++) {
@@ -191,16 +191,15 @@ mod map_keys {
                     }
 
                     // All earlier keys are still found each time the table grows.
-                    // The first families change to the second hash while it grows, the
-                    // timestamps of whole days keep theirs, and a map of mixed keys
-                    // changes when only some of its keys share a bucket. The families
-                    // with a step of 38 and 41 change to the random hash.
+                    // The hash of small integers, objects and symbols changes at 16
+                    // buckets. The family around 2 ** 16 has integers on both sides
+                    // of the limit for small ones, and so has the negative one.
                     const pool = Array.from({ length: 300 }, (_, i) => i % 2 ? { i } : Symbol(i));
                     const families = [
                         i => i, i => i + 0.5, i => 1.79e12 + i, i => BigInt(i), i => pool[i],
                         i => 2 ** 53 + 2 * i, i => 1.7e12 + i * 86400000, i => "k" + i,
                         i => 1790000000000000000n + BigInt(i) * 4194304n, i => i % 2 ? i : i + 0.5,
-                        i => i * 38, i => 1.7e9 + i * 41, i => i % 3 ? i * 38 : pool[i],
+                        i => 2 ** 16 - 150 + i, i => 150 - 2 ** 16 - i, i => 65500 + i / 4, i => i * 38, i => 1.7e9 + i * 41, i => i % 3 ? i * 38 : pool[i],
                         i => i % 2 ? i : "k" + i, i => [i, i + 0.5, "k" + i, BigInt(i), pool[i]][i % 5],
                     ];
                     for (const key of families) {
@@ -212,9 +211,40 @@ mod map_keys {
                         check("growing size", m.size === 300);
                     }
 
+                    // A map that was emptied keeps its table. Every family follows every other one, after clear()
+                    // and after deletes, also while an iterator holds a record.
+                    for (const before of families) {
+                        const m = new Map();
+                        for (const after of families) {
+                            for (const empty of [() => m.clear(), () => { for (const k of m.keys()) m.delete(k); }]) {
+                                for (let i = 0; i < 70; i++) m.set(before(i), -1);
+                                const held = m.keys();
+                                held.next();
+                                empty();
+                                check("emptied", m.size === 0 && !m.has(before(0)) && !m.has(after(1)));
+                                for (let i = 0; i < 70; i++) {
+                                    m.set(after(i), i);
+                                    check("refill " + i, m.get(after(0)) === 0 && m.get(after(i)) === i);
+                                }
+                                for (let i = 0; i < 70; i++) check("refilled " + i, m.get(after(i)) === i);
+                                check("refilled size", m.size === 70 && [...m.values()].every((v, i) => v === i));
+                                check("held iterator", held.next().value === after(0));
+                                empty();
+                            }
+                        }
+                    }
+
                     const doubles = new Set();
                     for (let i = 0; i < n; i++) doubles.add(i + 0.5);
                     for (let i = 0; i < n; i++) check("double " + i, doubles.has(i + 0.5));
+                    // Fractions that share buckets unevenly in a large table, and
+                    // whole numbers between them.
+                    for (const [start, step] of [[1083.375, 0.1], [0.25, 1.5], [450600, 0.25]]) {
+                        const m = new Map();
+                        for (let i = 0; i < 9000; i++) m.set(start + i * step, i);
+                        for (let i = 0; i < 9000; i++) check("fraction " + i, m.get(start + i * step) === i);
+                        check("no fraction", m.size === 9000 && !m.has(start - step) && !m.has(start + step / 2));
+                    }
                     check("big", new Map([[2 ** 53 + 2, 1]]).get(2 ** 53 + 2) === 1);
                     check("bigint", new Map([[10n ** 30n, 1]]).get(10n ** 30n) === 1);
 
