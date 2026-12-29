@@ -477,3 +477,18 @@ entry is deleted. The writer put the number of live entries first and then wrote
 record. The reader then read what follows the collection from the wrong place, and when
 a live entry came after the deleted one, the copy had `undefined` instead of the last.
 quickjs-ng has the same bug, as of v0.18.0 and its master branch.
+
+`0070-write-keeps-values.patch` makes `JS_WriteObject` write a consistent copy when a
+getter changes the value meanwhile. Reading an element of an array can call a getter, of
+the array itself or, for a hole, of `Array.prototype`, and the getter can change what is
+being written. The writer now takes references to all that it still needs before it
+calls one: the arrays, objects and collections around the element, the current entry,
+and the objects, names and `SharedArrayBuffer`s it wrote before. After a getter ran, an
+object must have the same properties as when the writer started on it, and a `Map` or
+`Set` as many entries as announced; if not, the write throws a `TypeError`. Changed
+values are fine. The writer throws its own errors only when it is done, because
+`Error.prepareStackTrace` is script too. A value without such a getter takes no
+references. The array elements that need none are read directly and one-byte numbers are
+written inline, which pays for the bookkeeping, and some helpers are not inlined so that
+each nested level needs no more stack than before. It also throws when its buffer cannot
+grow, where it went on with a broken one.

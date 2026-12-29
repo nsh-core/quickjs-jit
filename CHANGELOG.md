@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   get lost for the context that made the collection.
 - `JS_WriteObject` leaves the deleted entries of a `Map` or `Set` out while an iterator stands on them.
   The copy could have an `undefined` entry instead of the last one, and the data after it was misread.
+- `JS_WriteObject` keeps its copy consistent when a getter for an array element changes the value that
+  is being written. If properties of an object, or the number of entries of a `Map` or `Set`, changed
+  meanwhile, it throws a `TypeError`; the copy could be broken.
+- `JS_WriteObject` throws "out of memory" when its buffer cannot grow. It crashed.
 
 ### Security
 

@@ -101,6 +101,7 @@ fn copy_patches(destination: &std::path::Path) {
         "0067-map-key-buckets.patch",
         "0068-map-seed-per-map.patch",
         "0069-map-write-deleted-records.patch",
+        "0070-write-keeps-values.patch",
     ] {
         fs::copy(source.join(patch), destination.join(patch)).unwrap();
     }
