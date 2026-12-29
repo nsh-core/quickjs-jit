@@ -458,3 +458,15 @@ The patch also makes a string that is still in pieces (a rope) hash like the equ
 flat string: its tag and the length of every piece went into the hash, so a `Map`
 did not find one by the other. Drop the hash part when the baseline moves to a
 quickjs-ng release that contains #1815, unless that one measures slower.
+
+`0068-map-seed-per-map.patch` keeps the hash seed in each map. It was read from the
+running context, every context has its own, and a built-in function runs in the
+context it was made in. So with two contexts in one runtime, `get` of one did not
+find the keys of a `Map` of the other, `set` and `add` stored them twice, and after
+`set` had grown the table, the map's own context did not find them either. A map
+now copies the seed of the context that makes it, into four bytes that were padding
+on 64-bit targets. quickjs-ng PR #1716, https://github.com/quickjs-ng/quickjs/pull/1716,
+fixes the same defect by moving the seed to the runtime. A runtime often lives much
+longer than a context, which gives a script more time to guess its seed, so this
+patch does not do that. If a later baseline contains #1716, the patch is no longer
+needed for correct lookups and only that difference is left to weigh.

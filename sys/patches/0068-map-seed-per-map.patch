@@ -1,0 +1,153 @@
+diff --git a/quickjs.c b/quickjs.c
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -758,7 +758,7 @@
+     double time_origin;
+ 
+     uint64_t random_state;
+-    uint32_t hash_seed;
++    uint32_t hash_seed; /* copied into the maps made in this context */
+ 
+     /* when the counter reaches zero, JSRutime.interrupt_handler is called */
+     int interrupt_counter;
+@@ -811,6 +811,8 @@
+     bool is_weak; /* true if WeakSet/WeakMap */
+     uint8_t hash_mix; /* the hash in use, see map_hash_bucket() */
+     uint16_t hash_shift; /* 32 - log2(hash_size) */
++    uint32_t hash_seed; /* of the context that made the map: the methods of
++                           another realm run in their own context */
+     struct list_head records; /* list of JSMapRecord.link */
+     uint32_t record_count;
+     struct list_head *hash_table;
+@@ -59149,6 +59151,7 @@
+     s->hash_size = 1;
+     s->hash_shift = 32;
+     s->hash_mix = 0;
++    s->hash_seed = ctx->hash_seed;
+     s->hash_table = js_malloc(ctx, sizeof(s->hash_table[0]) * s->hash_size);
+     if (!s->hash_table)
+         goto fail;
+@@ -59254,9 +59257,9 @@
+ }
+ 
+ /* The bucket of a map that needs a random hash. */
+-static uint32_t map_hash_random(JSContext *ctx, JSMapState *s, uint64_t x)
++static uint32_t map_hash_random(JSMapState *s, uint64_t x)
+ {
+-    x = (x ^ ctx->hash_seed) * 0x9e3779b97f4a7c15;
++    x = (x ^ s->hash_seed) * 0x9e3779b97f4a7c15;
+     x = (x ^ (x >> 32)) * 0x9e3779b97f4a7c15;
+     return x >> (s->hash_shift + 32);
+ }
+@@ -59269,8 +59272,7 @@
+    selects a bucket by its value, and an address by the high bits of its product
+    with the golden ratio, as in hash32(). Some evenly spaced keys collide with
+    that one too, and get a random hash. */
+-static uint32_t map_hash_bucket(JSContext *ctx, JSMapState *s,
+-                                JSValueConst key)
++static uint32_t map_hash_bucket(JSMapState *s, JSValueConst key)
+ {
+     uint32_t tag = JS_VALUE_GET_NORM_TAG(key);
+     uint32_t h;
+@@ -59298,8 +59300,8 @@
+             break;
+         }
+         if (unlikely(s->hash_mix > 1))
+-            return map_hash_random(ctx, s, (uintptr_t)JS_VALUE_GET_PTR(key));
+-        h = hash32((uintptr_t)JS_VALUE_GET_PTR(key) ^ ctx->hash_seed ^ tag);
++            return map_hash_random(s, (uintptr_t)JS_VALUE_GET_PTR(key));
++        h = hash32((uintptr_t)JS_VALUE_GET_PTR(key) ^ s->hash_seed ^ tag);
+         return (uint64_t)h >> s->hash_shift;
+     case JS_TAG_INT:
+         n = JS_VALUE_GET_INT(key);
+@@ -59309,12 +59311,12 @@
+         }
+     hash_int:
+         if (unlikely(s->hash_mix > 1))
+-            return map_hash_random(ctx, s, n);
++            return map_hash_random(s, n);
+         /* consecutive integers get a bucket each, and the bits above the mask
+            shift that bucket, which spreads multiples of a power of two */
+         mask = s->hash_size - 1;
+         h = ((n & ~mask) * 0x9e3779b97f4a7c15) >> (s->hash_shift + 31);
+-        return (h + n + ctx->hash_seed) & mask;
++        return (h + n + s->hash_seed) & mask;
+     case JS_TAG_SHORT_BIG_INT:
+         d = JS_VALUE_GET_SHORT_BIG_INT(key);
+         goto hash_float64;
+@@ -59343,18 +59345,18 @@
+         }
+         u.d = d;
+         if (unlikely(s->hash_mix > 1))
+-            return map_hash_random(ctx, s, u.u64);
++            return map_hash_random(s, u.u64);
+         /* the same for each half of the double */
+         mask = s->hash_size - 1;
+         mask |= mask << 32;
+         h = ((u.u64 & ~mask) * 0x9e3779b97f4a7c15) >> (s->hash_shift + 31);
+-        h ^= u.u32[0] ^ u.u32[1] ^ ctx->hash_seed;
++        h ^= u.u32[0] ^ u.u32[1] ^ s->hash_seed;
+         return h & (s->hash_size - 1);
+     default:
+         h = 0;
+         break;
+     }
+-    return (h ^ ctx->hash_seed ^ hash32(tag)) & (s->hash_size - 1);
++    return (h ^ s->hash_seed ^ hash32(tag)) & (s->hash_size - 1);
+ }
+ 
+ /* Out of line, because js_strict_eq2() needs a large stack frame. */
+@@ -59364,7 +59366,7 @@
+     return js_same_value_zero(ctx, a, b);
+ }
+ 
+-/* 'h' is map_hash_bucket(ctx, s, key) */
++/* 'h' is map_hash_bucket(s, key) */
+ static JSMapRecord *map_find_record_at(JSContext *ctx, JSMapState *s,
+                                        JSValueConst key, uint32_t h)
+ {
+@@ -59478,7 +59480,7 @@
+ static JSMapRecord *map_find_record(JSContext *ctx, JSMapState *s,
+                                     JSValueConst key)
+ {
+-    return map_find_record_at(ctx, s, key, map_hash_bucket(ctx, s, key));
++    return map_find_record_at(ctx, s, key, map_hash_bucket(s, key));
+ }
+ 
+ /* Return true if a chain has 'max' records. Looks at up to eight of the last records and not only at one, because
+@@ -59535,7 +59537,7 @@
+     list_for_each(el, &s->records) {
+         mr = list_entry(el, JSMapRecord, link);
+         if (!mr->empty) {
+-            h = map_hash_bucket(ctx, s, mr->key);
++            h = map_hash_bucket(s, mr->key);
+             list_add_tail(&mr->hash_link, &new_hash_table[h]);
+         }
+     }
+@@ -59571,7 +59573,7 @@
+         return NULL; // pacify compiler
+ }
+ 
+-/* 'h' is map_hash_bucket(ctx, s, key) */
++/* 'h' is map_hash_bucket(s, key) */
+ static JSMapRecord *map_add_record_at(JSContext *ctx, JSMapState *s,
+                                       JSValueConst key, uint32_t h)
+ {
+@@ -59608,7 +59610,7 @@
+ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
+                                    JSValueConst key)
+ {
+-    return map_add_record_at(ctx, s, key, map_hash_bucket(ctx, s, key));
++    return map_add_record_at(ctx, s, key, map_hash_bucket(s, key));
+ }
+ 
+ /* Remove the weak reference from the object weak
+@@ -59683,7 +59685,7 @@
+         value = JS_UNDEFINED;
+     else
+         value = argv[1];
+-    h = map_hash_bucket(ctx, s, key);
++    h = map_hash_bucket(s, key);
+     mr = map_find_record_at(ctx, s, key, h);
+     if (mr) {
+         JS_FreeValue(ctx, mr->value);
