@@ -1,5 +1,5 @@
 // Vendored from LLRT d9fd873e793c (modules/llrt_crypto/src/provider/rust/mod.rs); module paths and
-// feature names adapted by scripts/import-stdlib.py.
+// feature names adapted by scripts/import-stdlib.py, with local patches.
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
@@ -54,7 +54,7 @@ use rsa::signature::hazmat::PrehashSigner;
 use rsa::{
     pss::Pss,
     sha2::{Digest, Sha256, Sha384, Sha512},
-    BoxedUint, Oaep, Pkcs1v15Sign, RsaPrivateKey, RsaPublicKey,
+    BoxedUint, Oaep, Pkcs1v15Sign, PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey,
 };
 use sha1::Sha1;
 
