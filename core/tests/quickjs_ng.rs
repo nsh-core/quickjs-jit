@@ -454,3 +454,51 @@ fn length_tracking_typed_array_after_a_resize() {
         assert_eq!(unsafe { view.as_bytes() }.unwrap().len(), 7);
     });
 }
+
+/// `clear()` with iterators in every state, and the comparisons of a `FinalizationRegistry`, `sys`
+/// patch `0066`.
+#[test]
+fn cleared_and_unregistered_records() {
+    let runtime = Runtime::new().unwrap();
+    let context = Context::full(&runtime).unwrap();
+    let left_after = |runs: usize| {
+        context.with(|ctx| {
+            ctx.eval::<(), _>(format!(
+                "for (let run = 0; run < {runs}; run++) (() => {{
+                     const assert = ok => {{ if (!ok) throw new Error('wrong result') }};
+                     const throws = f => {{ try {{ f() }} catch {{ return true }} return false }};
+                     for (const Type of [Map, Set]) {{
+                         const c = new Type([[1, 2], [3, 4], [5, 6]].map(e => Type === Map ? e : e[0]));
+                         const [start, middle, end] = [c.keys(), c.keys(), c.keys()];
+                         middle.next(); middle.next();
+                         for (const _ of end);
+                         c.delete(3); // `middle` holds it
+                         c.clear(); c.clear();
+                         assert(c.size === 0 && !c.has(1) && [...c].length === 0);
+                         Type === Map ? c.set(7, 8) : c.add(7);
+                         assert(c.size === 1 && start.next().value === 7 && middle.next().value === 7);
+                     }}
+                     // The value of one record is the last holder of an iterator on another.
+                     const m = new Map([[0, 0], [1, 1], [2, 2]]);
+                     let it = m.keys(); it.next(); it.next();
+                     m.set(0, {{ it }}); it = null; m.delete(1); m.clear();
+                     assert(m.size === 0);
+
+                     const r = new FinalizationRegistry(() => {{}});
+                     const a = {{}}, b = {{}}, s = Symbol('s');
+                     r.register(a, 1, s); r.register(b, a, s); r.register(a, 's', a); r.register(b, 3);
+                     assert(!r.unregister(b) && !r.unregister(Symbol('s')));
+                     assert(r.unregister(s) && !r.unregister(s) && r.unregister(a) && !r.unregister(a));
+                     assert(throws(() => r.register(a, a)) && throws(() => r.register(s, s)));
+                     assert(throws(() => r.unregister('s')) && throws(() => r.register(1, 2)));
+                 }})()"
+            ))
+            .catch(&ctx)
+            .unwrap();
+        });
+        runtime.run_gc();
+        runtime.memory_usage().malloc_count
+    };
+    left_after(4);
+    assert_eq!(left_after(4), left_after(32), "records left behind");
+}

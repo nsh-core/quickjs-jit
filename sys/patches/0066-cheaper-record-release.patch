@@ -1,0 +1,117 @@
+diff --git a/quickjs.c b/quickjs.c
+index a7b2070..028c0bc 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -59568,17 +59568,31 @@ static JSValue js_map_clear(JSContext *ctx, JSValueConst this_val,
+     JSMapState *s = JS_GetOpaque2(ctx, this_val, JS_CLASS_MAP + magic);
+     struct list_head *el;
+     JSMapRecord *mr;
++    JSValue key, value;
+ 
+     if (!s)
+         return JS_EXCEPTION;
+     el = s->records.next;
+     while (el != &s->records) {
+         mr = list_entry(el, JSMapRecord, link);
++        if (mr->empty) {
++            // deleted before, an iterator holds it
++            el = el->next;
++            continue;
++        }
+         // Freeing the key or the value can free other records: a map
+         // iterator may be the last holder of an already deleted record.
+-        // Keep 'mr' alive and read its successor only afterwards.
+-        mr->ref_count++;
+-        map_delete_record(ctx->rt, s, mr);
++        // The reference of the map keeps 'mr' alive meanwhile; read its
++        // successor only afterwards.
++        key = mr->key;
++        value = mr->value;
++        list_del(&mr->hash_link);
++        mr->empty = true;
++        mr->key = JS_UNDEFINED;
++        mr->value = JS_UNDEFINED;
++        s->record_count--;
++        JS_FreeValue(ctx, key);
++        JS_FreeValue(ctx, value);
+         el = el->next;
+         map_decref_record(ctx->rt, mr);
+     }
+@@ -69313,6 +69327,14 @@ static JSValue js_finrec_constructor(JSContext *ctx, JSValueConst new_target,
+     return obj;
+ }
+ 
++// js_same_value() for a 'target' that is_valid_weakref_target(): an object or
++// a symbol is the same value only if it is the same pointer
++static inline bool is_same_weakref_target(JSValueConst target, JSValueConst val)
++{
++    return JS_VALUE_GET_TAG(val) == JS_VALUE_GET_TAG(target) &&
++           JS_VALUE_GET_PTR(val) == JS_VALUE_GET_PTR(target);
++}
++
+ static JSValue js_finrec_register(JSContext *ctx, JSValueConst this_val,
+                                   int argc, JSValueConst *argv)
+ {
+@@ -69327,9 +69349,9 @@ static JSValue js_finrec_register(JSContext *ctx, JSValueConst this_val,
+ 
+     if (!is_valid_weakref_target(target))
+         return JS_ThrowTypeError(ctx, "invalid target");
+-    if (js_same_value(ctx, target, this_val))
++    if (is_same_weakref_target(target, this_val))
+         return JS_UNDEFINED;
+-    if (!JS_IsUndefined(held_val) && js_same_value(ctx, target, held_val))
++    if (is_same_weakref_target(target, held_val))
+         return JS_ThrowTypeError(ctx, "held value cannot be the target");
+     if (!JS_IsUndefined(token) && !is_valid_weakref_target(token))
+         return JS_ThrowTypeError(ctx, "invalid unregister token");
+@@ -69366,31 +69388,38 @@ static JSValue js_finrec_unregister(JSContext *ctx, JSValueConst this_val, int a
+         return JS_ThrowTypeError(ctx, "invalid unregister token");
+ 
+     struct list_head *el, *el1;
+-    struct list_head removed;
+-    bool found;
++    // the first match, nearly always the only one, and the others, which are
++    // linked by 'link.next' only
++    JSFinRecEntry *fre, *first = NULL, *others = NULL;
+ 
+     // First pass: unlink the matching entries and drop their weak
+     // references. Freeing a held value can free the target of another
+     // entry of this registry, which would otherwise unlink and free that
+     // entry while we iterate.
+-    init_list_head(&removed);
+     list_for_each_safe(el, el1, &frd->entries) {
+-        JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
+-        if (js_same_value(ctx, fre->token, token)) {
++        fre = list_entry(el, JSFinRecEntry, link);
++        if (is_same_weakref_target(token, fre->token)) {
+             list_del(&fre->link);
+             delete_finrec_weakref(ctx->rt, fre);
+-            list_add_tail(&fre->link, &removed);
++            if (likely(!first)) {
++                first = fre;
++            } else {
++                fre->link.next = (void *)others;
++                others = fre;
++            }
+         }
+     }
+-    found = !list_empty(&removed);
+-    // Second pass: free them. Nothing else can reach 'removed'.
+-    list_for_each_safe(el, el1, &removed) {
+-        JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
+-        list_del(&fre->link);
++    if (!first)
++        return JS_FALSE;
++    // Second pass: free them. Nothing else can reach them.
++    js_finrec_free(ctx->rt, first);
++    while (others) {
++        fre = others;
++        others = (void *)fre->link.next;
+         js_finrec_free(ctx->rt, fre);
+     }
+ 
+-    return js_bool(found);
++    return JS_TRUE;
+ }
+ 
+ static const JSCFunctionListEntry js_finrec_proto_funcs[] = {

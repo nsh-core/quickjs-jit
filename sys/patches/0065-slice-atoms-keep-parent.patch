@@ -1,0 +1,48 @@
+diff --git a/quickjs.c b/quickjs.c
+index 9f4c0c3..a7b2070 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -4949,14 +4949,13 @@ static JSAtom __JS_NewAtom(JSRuntime *rt, JSString *str, int atom_type)
+     }
+ 
+     if (str) {
+-        if (str->atom_type == 0 && str->kind == JS_STRING_KIND_NORMAL) {
++        if (str->atom_type == 0) {
++            // a slice stays a slice: 'str' itself becomes the atom, so using
++            // it as a key again needs no copy and no hash of its characters
+             p = str;
+             p->atom_type = atom_type;
+         } else {
+-            // 'str' is already an atom of another type, or it is a slice
+-            // of another string. Make a flat copy: an atom owns its
+-            // characters, and JS_FreeAtomStruct() would not release the
+-            // parent of a slice.
++            // 'str' is already an atom of another type: make a flat copy
+             size_t size = (size_t)str->len << str->is_wide_char;
+             p = js_malloc_rt(rt, sizeof(JSString) + size +
+                              1 - str->is_wide_char);
+@@ -5094,9 +5093,12 @@ static void JS_FreeAtomStruct(JSRuntime *rt, JSAtomStruct *p)
+ #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
+     list_del(&p->link);
+ #endif
+-    js_free_rt(rt, p);
+     rt->atom_count--;
+     assert(rt->atom_count >= 0);
++    // after the atom table is updated: the parent may be an atom too
++    if (p->kind == JS_STRING_KIND_SLICE)
++        js_free_string(rt, ((JSStringSlice *)&p[1])->parent); // safe, recurses only 1 level
++    js_free_rt(rt, p);
+ }
+ 
+ static void __JS_FreeAtom(JSRuntime *rt, uint32_t i)
+@@ -7308,7 +7310,9 @@ static void qjsjit_remember_shape(JSContext *ctx, JSObject *receiver)
+     for (i = 0; i < shape->prop_count; i++) {
+         JSAtom atom = get_shape_prop(shape)[i].atom;
+         if (atom != JS_ATOM_NULL && !__JS_AtomIsTaggedInt(atom)) {
+-            JSAtomStruct *str = ctx->rt->atom_array[atom];
++            JSString *str = ctx->rt->atom_array[atom];
++            if (str->kind == JS_STRING_KIND_SLICE) // keeps its parent alive
++                str = ((JSStringSlice *)&str[1])->parent;
+             bytes += sizeof(*str) + ((size_t)str->len << str->is_wide_char) +
+                      1 - str->is_wide_char;
+             if (bytes > QJSJIT_SHAPE_CACHE_BYTES - sizeof(*cache))
