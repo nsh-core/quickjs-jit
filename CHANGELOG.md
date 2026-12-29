@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Map`, `Set`, `WeakMap` and `WeakSet` work with the methods of another context in the same runtime.
   `get`, `has` and `delete` did not find the keys, `set` and `add` stored them twice, and keys could
   get lost for the context that made the collection.
+- `JS_WriteObject` leaves the deleted entries of a `Map` or `Set` out while an iterator stands on them.
+  The copy could have an `undefined` entry instead of the last one, and the data after it was misread.
 
 ## quickjs-jit 0.15.4 - 2026-12-29
 

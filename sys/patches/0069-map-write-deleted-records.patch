@@ -1,0 +1,13 @@
+diff --git a/quickjs.c b/quickjs.c
+index 6a6b018..19968fd 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -60203,6 +60203,8 @@ static int js_map_write(BCWriterState *s, struct JSMapState *map_state,
+     if (map_state) {
+         list_for_each(el, &map_state->records) {
+             mr = list_entry(el, JSMapRecord, link);
++            if (mr->empty)
++                continue; /* deleted, but an iterator is on it */
+             if (JS_WriteObjectRec(s, mr->key))
+                 return -1;
+             // mr->value is always JS_UNDEFINED for sets

@@ -470,3 +470,10 @@ fixes the same defect by moving the seed to the runtime. A runtime often lives m
 longer than a context, which gives a script more time to guess its seed, so this
 patch does not do that. If a later baseline contains #1716, the patch is no longer
 needed for correct lookups and only that difference is left to weigh.
+
+`0069-map-write-deleted-records.patch` makes `JS_WriteObject` leave the deleted
+entries of a `Map` or `Set` out. An iterator keeps the record it stands on after the
+entry is deleted. The writer put the number of live entries first and then wrote every
+record. The reader then read what follows the collection from the wrong place, and when
+a live entry came after the deleted one, the copy had `undefined` instead of the last.
+quickjs-ng has the same bug, as of v0.18.0 and its master branch.
