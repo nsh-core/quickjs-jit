@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `quickjs-jit-stdlib`: `crypto` now uses `rsa` 0.10.0 instead of 0.10.0-rc.19, which is affected by RUSTSEC-2023-0071 / CVE-2023-49092 (Marvin attack) (#46).
 
+### Performance
+
+- stdlib: `Buffer.write*` and `buffer.copy` take the same time in a buffer of any size. They listed the
+  buffer's properties, one per byte, to learn its length (#84).
+
+### Fixed
+
+- stdlib: `Buffer.writeFloat*` and `writeDouble*` accept whole numbers, which threw "Expected number", and
+  a write past the end of a buffer with properties of its own throws a `RangeError` (#84).
+- stdlib: `crypto` errors have their name (`DataError`, `OperationError`, ...) in a host that has not
+  called `exceptions::init`, instead of the text "Userdata of ... not initialized": they are the
+  host's own `DOMException`, or without one an `Error` (#84).
+- stdlib: `crypto.subtle.importKey` rejects a key made for another algorithm or hash, such as a JWK with
+  another `alg`, with a `DataError`. It was a `TypeMismatchError` (#84).
+
 ## quickjs-jit 0.15.4 - 2026-12-29
 
 ### Performance

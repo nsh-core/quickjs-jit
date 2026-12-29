@@ -378,7 +378,7 @@ fn copy<'js>(
     let mut args_iter = args.0.into_iter();
     let target_start = args_iter.next().unwrap_or_default();
     let source_start = args_iter.next().unwrap_or_default();
-    let source_end = args_iter.next().unwrap_or_else(|| this.0.len());
+    let source_end = args_iter.next();
 
     let source_bytes = ObjectBytes::from(&ctx, this.0.as_inner())?;
     // Before the bytes are borrowed: a getter may detach the buffer.
@@ -393,7 +393,7 @@ fn copy<'js>(
     }
 
     // sourceEnd is clamped (not an error), unlike sourceStart above.
-    let source_end = source_end.min(source_bytes.len());
+    let source_end = source_end.map_or(source_bytes.len(), |end| end.min(source_bytes.len()));
 
     let mut copyable_length = 0;
 
@@ -482,8 +482,6 @@ fn write<'js>(
     string: String,
     args: Rest<Value<'js>>,
 ) -> Result<usize> {
-    let (offset, length, encoding) = get_write_parameters(&ctx, &args, this.0.len())?;
-
     let target = ObjectBytes::from(&ctx, this.0.as_inner())?;
 
     let mut writable_length = 0;
@@ -494,6 +492,7 @@ fn write<'js>(
         let target_bytes =
             resolve_view_bytes(&ctx, array_buffer, target_byte_length, target_byte_offset)?;
 
+        let (offset, length, encoding) = get_write_parameters(&ctx, &args, target_bytes.len())?;
         let encoder = Encoder::from_str(&encoding).or_throw(&ctx)?;
 
         if encoder.as_label() == "utf-8" {
@@ -679,7 +678,7 @@ fn write_buf<'js>(
             return Err(Exception::throw_type(ctx, "Uint64 is not supported"));
         }
         NumberKind::Float32 => {
-            let Some(float_val) = value.as_float() else {
+            let Some(float_val) = value.as_number() else {
                 return Err(Exception::throw_type(ctx, "Expected number"));
             };
             match endian {
@@ -688,7 +687,7 @@ fn write_buf<'js>(
             }
         }
         NumberKind::Float64 => {
-            let Some(float_val) = value.as_float() else {
+            let Some(float_val) = value.as_number() else {
                 return Err(Exception::throw_type(ctx, "Expected number"));
             };
             match endian {
@@ -726,27 +725,24 @@ fn write_buf<'js>(
         }
     };
 
-    if offset >= this.0.len() || offset + byte_count > this.0.len() {
+    let target = ObjectBytes::from(ctx, this.0.as_inner())?;
+    let Some((array_buffer, target_byte_length, target_byte_offset)) = target.get_array_buffer()?
+    else {
+        return Err(Exception::throw_message(ctx, ERROR_MSG_NOT_ARRAY_BUFFER));
+    };
+    let target_bytes =
+        resolve_view_bytes(ctx, array_buffer, target_byte_length, target_byte_offset)?;
+
+    let end = offset.saturating_add(byte_count);
+    let Some(target_bytes) = target_bytes.get_mut(offset..end) else {
         return Err(Exception::throw_range(
             ctx,
             "The specified offset is out of range",
         ));
-    }
+    };
+    target_bytes.copy_from_slice(&bytes);
 
-    let target = ObjectBytes::from(ctx, this.0.as_inner())?;
-    let mut writable_length = 0;
-
-    if let Some((array_buffer, target_byte_length, target_byte_offset)) =
-        target.get_array_buffer()?
-    {
-        let target_bytes =
-            resolve_view_bytes(ctx, array_buffer, target_byte_length, target_byte_offset)?;
-
-        writable_length = offset + bytes.len();
-        target_bytes[offset..writable_length].copy_from_slice(&bytes);
-    }
-
-    Ok(writable_length)
+    Ok(end)
 }
 
 fn read_buf<'js>(
