@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   built another way, and the reverse. They kept two entries for the same key (#34).
 - `Map`, `Set`, `WeakMap` and `WeakSet` work with the methods of another context in the same runtime.
   `get`, `has` and `delete` did not find the keys, `set` and `add` stored them twice, and keys could
-  get lost for the context that made the collection.
+  get lost for the context that made the collection (#82).
 
 ### Security
 
