@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   these cycles failed with "Error resolving module" and a garbled name (#73).
 - A module loader that evaluates a module importing the one that is being loaded gets an error
   instead of a crash (#73).
+- Running out of memory while an object's prototype changes, or while a built-in is made on first
+  use, no longer aborts the process when the runtime is freed.
 
 - `quickjs-jit-stdlib`: `Buffer.from`, `buffer.copy` and the zlib functions no longer read freed memory when a getter
   they run detaches their input. They throw.

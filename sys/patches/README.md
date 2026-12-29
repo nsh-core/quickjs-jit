@@ -379,3 +379,13 @@ memory of the dead objects goes, as it can still point to them. A threshold of
 `(size_t)-1` turns off both kinds.
 `young-gc-stress` runs a young collection at nearly every object allocation.
 Without the define the engine behaves as before.
+
+`0064-out-of-memory-leaks.patch` frees what three operations kept when they
+ran out of memory. Changing an object's prototype took a reference to the new
+one before copying the object's shape, and did not give it back when the copy
+failed. Assigning a property that a prototype makes on first use did not free
+the value when making it failed. Making a built-in that is written in
+JavaScript (`Array.fromAsync`, `Iterator.zip`, `Iterator.zipKeyed`) did not free
+the functions it uses. In each case an object outlived its runtime, and
+`JS_FreeRuntime` aborted the process. quickjs-ng has the same bugs, as of
+v0.18.0.

@@ -1,0 +1,51 @@
+diff --git a/quickjs.c b/quickjs.c
+index d4c70ce..9f4c0c3 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -10473,8 +10473,11 @@ static int JS_SetPrototypeInternal(JSContext *ctx, JSValueConst obj,
+         js_dup(proto_val);
+     }
+ 
+-    if (js_shape_prepare_update(ctx, p, NULL))
++    if (js_shape_prepare_update(ctx, p, NULL)) {
++        if (proto)
++            JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, proto));
+         return -1;
++    }
+     sh = p->shape;
+     if (sh->proto)
+         JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, sh->proto));
+@@ -10715,17 +10718,21 @@ static JSValue js_bytecode_eval(JSContext *ctx, const uint8_t *bytecode,
+     JSValue obj, fun, result;
+     int i;
+ 
++    result = JS_EXCEPTION;
+     obj = JS_ReadObject(ctx, bytecode, len, JS_READ_OBJ_BYTECODE);
+     if (JS_IsException(obj))
+-        return JS_EXCEPTION;
++        goto done;
+     fun = JS_EvalFunction(ctx, obj);
+     if (JS_IsException(fun))
+-        return JS_EXCEPTION;
++        goto done;
+     assert(JS_IsFunction(ctx, fun));
+     result = JS_Call(ctx, fun, JS_UNDEFINED, argc, vc(argv));
++    JS_FreeValue(ctx, fun);
++done:
+     for (i = 0; i < argc; i++)
+         JS_FreeValue(ctx, argv[i]);
+-    JS_FreeValue(ctx, fun);
++    if (JS_IsException(result))
++        return JS_EXCEPTION;
+     if (JS_SetPrototypeInternal(ctx, result, ctx->function_proto,
+                                 /*throw_flag*/true) < 0) {
+         JS_FreeValue(ctx, result);
+@@ -12565,7 +12572,7 @@ retry:
+             } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
+                 /* Instantiate property and retry (potentially useless) */
+                 if (JS_AutoInitProperty(ctx, p1, prop, pr, prs))
+-                    return -1;
++                    goto fail;
+                 goto retry2;
+             } else if (!(prs->flags & JS_PROP_WRITABLE)) {
+                 goto read_only_prop;
