@@ -487,6 +487,9 @@ fixes the same defect by moving the seed to the runtime. A runtime often lives m
 longer than a context, which gives a script more time to guess its seed, so this
 patch does not do that. If a later baseline contains #1716, the patch is no longer
 needed for correct lookups and only that difference is left to weigh.
+The check for -0 in a key compares its bits: gcc compared the double before it looked
+at the type of the key, which made looking up an absent string 4 instructions longer
+than without the patch.
 
 `0069-map-write-deleted-records.patch` makes `JS_WriteObject` leave the deleted entries
 of a `Map` or `Set` out. An iterator keeps the record it stands on after the entry is
@@ -500,3 +503,10 @@ written together with the number after it, and the size of the buffer is stored 
 load and a store for each byte make every byte wait for the one before, and how long
 depends on the code around it. Without this, writing 1,000 small objects took up to 14%
 more cycles on arm64 for the same work.
+
+The patch also writes the version, the checksum and the number of atoms at the start of
+the buffer. They had a second buffer, which grew a few bytes at a time, and the value was
+moved to make room for it. Only a value with atoms (property names, symbols) needs that
+now. It makes up for what the checks add to a small `Map` or object with gcc on x86_64:
+writing an empty `Map` took 35 instructions more than without the patch, and takes 362
+instead of 2,744 now. The bytes are the same.
