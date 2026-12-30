@@ -5,10 +5,10 @@ package is named `quickjs-jit`, while its Rust library name remains `rquickjs`
 for source compatibility:
 
 ```toml
-rquickjs = { package = "quickjs-jit", version = "=0.15.4" }
-rquickjs-jit = { package = "quickjs-jit-runtime", version = "=0.15.4", features = ["compiler"] }
+rquickjs = { package = "quickjs-jit", version = "=0.15.5" }
+rquickjs-jit = { package = "quickjs-jit-runtime", version = "=0.15.5", features = ["compiler"] }
 # Optional: LLRT's buffer, crypto, path, url and zlib modules
-quickjs-jit-stdlib = { version = "=0.15.4" }
+quickjs-jit-stdlib = { version = "=0.15.5" }
 ```
 
 quickjs-jit 0.15 is based on rquickjs 0.14.0 and quickjs-ng 0.18.0
