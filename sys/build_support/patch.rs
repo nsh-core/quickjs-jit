@@ -64,7 +64,7 @@ const EXPECTED_PATCHES: [(&str, u64); 63] = [
     ("0065-slice-atoms-keep-parent.patch", 0x90238c7ef8fe7d7e),
     ("0066-cheaper-record-release.patch", 0xb2221dfac2aa776d),
     ("0067-map-key-buckets.patch", 0x9bbc127f949b3e16),
-    ("0068-map-seed-per-map.patch", 0x447d26d081a4f4c8),
+    ("0068-map-seed-per-map.patch", 0xb686b5ce11896207),
 ];
 pub(crate) const BASELINE_FILES: [&str; 19] = [
     "api-test.c",
@@ -104,7 +104,7 @@ const PATCHED_FILE_FINGERPRINTS: [(&str, u64); 21] = [
     ("list.h", 0xb3095148dbb457f9),
     ("quickjs-atom.h", 0x93cc1e96728583ab),
     ("quickjs-c-atomics.h", 0x490b0f29f6313fc0),
-    ("quickjs.c", 0xcdfd3eb5435c7283),
+    ("quickjs.c", 0x8f69a17ff59d7fff),
     ("quickjs-jit.h", 0x2602b4ce99957784),
     ("quickjs-jit-helpers.h", 0x7a0c9a1fbeb20014),
     ("quickjs-opcode.h", 0x3d05cfdf5cf72930),
