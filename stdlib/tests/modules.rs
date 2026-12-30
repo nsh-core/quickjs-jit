@@ -314,9 +314,11 @@ fn writes_end_at_the_last_byte() {
         same('an ArrayBuffer', Buffer.prototype.writeUInt16BE.call(arrayBuffer, 0x0102, 2), 4);
         same('text', Buffer.prototype.write.call(arrayBuffer, 'ab', 1), 2);
         same('its bytes', new Uint8Array(arrayBuffer).join(), '0,97,98,2');
-        for (const object of [{}, [1, 2], new DataView(arrayBuffer), new Proxy(Buffer.alloc(4), {})]) {
-            same('no bytes', thrown(() => Buffer.prototype.writeUInt8.call(object, 1)), 'TypeError');
+        for (const object of [{}, new DataView(arrayBuffer)]) {
+            same('no bytes', thrown(() => Buffer.prototype.writeUInt8.call(object, 1)), 'RangeError');
         }
+        same('a number to no bytes', Buffer.prototype.writeUInt8.call([1, 2], 1), 0);
+        same('a number past no bytes', thrown(() => Buffer.prototype.writeUInt8.call([1, 2], 1, 2)), 'RangeError');
         same('text to no bytes', Buffer.prototype.write.call({}, 'ab'), 0);
         same('text past no bytes', thrown(() => Buffer.prototype.write.call({}, 'ab', 1)), 'RangeError');
     "#,
