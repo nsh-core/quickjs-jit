@@ -9,10 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
-- `Map`, `Set`, `WeakMap` and `WeakSet` spread their keys over the whole hash table. Small integers
-  shared one bucket, so 1,000 of them made each lookup about 20 times slower than it is now; objects
-  and symbols used 1 bucket in 16 (#34, after quickjs-ng
-  [#1815](https://github.com/quickjs-ng/quickjs/pull/1815) by Gabriel Elkind).
+- `Map`, `Set`, `WeakMap` and `WeakSet` with small integers, objects or symbols as keys use their
+  whole hash table. Integers below 2,048 shared one bucket, so with 1,000 of them each lookup was
+  about 20 times slower than it is now; objects and symbols used 1 bucket in 16 (#34, after
+  quickjs-ng [#1815](https://github.com/quickjs-ng/quickjs/pull/1815) by Gabriel Elkind).
 
 ### Fixed
 
@@ -20,13 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   built another way, and the reverse. They kept two entries for the same key (#34).
 - `Map`, `Set`, `WeakMap` and `WeakSet` work with the methods of another context in the same runtime.
   `get`, `has` and `delete` did not find the keys, `set` and `add` stored them twice, and keys could
-  get lost for the context that made the collection.
-- `JS_WriteObject` leaves the deleted entries of a `Map` or `Set` out while an iterator stands on them.
-  The copy could have an `undefined` entry instead of the last one, and the data after it was misread.
-- `JS_WriteObject` keeps its copy consistent when a getter for an array element changes the value that
-  is being written. If properties of an object, or the number of entries of a `Map` or `Set`, changed
-  meanwhile, it throws a `TypeError`; the copy could be broken.
-- `JS_WriteObject` throws "out of memory" when its buffer cannot grow. It crashed.
+  get lost for the context that made the collection (#82).
+- `JS_WriteObject` leaves the deleted entries of a `Map` or `Set` out while an iterator stands on
+  them. The copy could have an `undefined` entry instead of the last one, and the data after it was
+  misread (#83).
+- `JS_WriteObject` keeps its copy consistent when a getter for an array element changes the value
+  that is being written. If properties of an object, or the number of entries of a `Map` or `Set`,
+  changed meanwhile, it throws a `TypeError`; the copy could be broken (#86).
+- `JS_WriteObject` throws "out of memory" when its buffer cannot grow. It crashed (#86).
 
 ## quickjs-jit 0.15.5 - 2026-12-30
 

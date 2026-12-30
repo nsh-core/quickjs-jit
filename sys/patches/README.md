@@ -413,46 +413,63 @@ Gabriel Elkind (pixelpax), https://github.com/quickjs-ng/quickjs/pull/1815,
 describes: the bucket of a `Map` or `Set` key was the low bits of its hash, and
 a multiplication never moves anything into those. Heap pointers are 16-byte
 aligned, so objects and symbols used 1 bucket in 16; the double of an integer
-below 2048 has 42 zero low bits, so all of those shared one bucket. #1815 runs
-the hash through a finalizer. That is slower than before for the keys whose low
-bits were fine, such as `2 ** 53 + 2 * i`, and for a map with one key.
+below 2048 has 42 zero low bits, so all of those shared one bucket.
 
-Any such hash also makes maps slower whose keys were spread well: 1,000 daily
-timestamps have nearly a bucket each with the multiplication, and a random hash
-gives them collisions.
+#1815 runs the hash through a finalizer. Any such hash makes maps slower whose
+keys were spread well: 1,000 daily timestamps have nearly a bucket each with the
+multiplication, and a random hash gives them collisions. Choosing the hash for a
+whole map from a sample of its chains was tried too. It fails for mixed keys: a
+few small integers between timestamps changed the hash of all of them.
 
-So a map keeps the multiplication until it is seen to fail. When the table grows
-beyond 8 buckets, `map_hash_is_poor` follows the chains of up to eight of the last
-records; one of 12 records, where a good hash has two on average, shows that the
-hash fails. Several records are looked at because in a map of mixed keys only
-those of one type may share a bucket. There is no change below 16 records:
-building such a map with the second hash costs more than its short chains do.
+So nothing is mixed. From 16 buckets on, the zero bits are left out, and only for
+the keys that lose the most buckets by them:
 
-The second hash does not mix the good bits either. A number that is a 32-bit
-integer selects its bucket by its value, and any other number by the low bits of
-both halves of its double. The bits above the table size are multiplied by the
-golden ratio and shift that bucket. So consecutive keys of any size have a bucket
-each, and multiples of a power of two still spread. The shift is an addition: with
-an exclusive or, evenly spaced keys no longer take buckets in order, and reading
-1,000,000 multiples of 255 was slower than before from cache misses. Objects and
-symbols use the high bits of the product.
+- A pointer is shifted by its alignment before the multiplication. Two pointers
+  that share a bucket now shared one before.
+- For an integer below 2 ** 16 in magnitude the multiplication starts from its
+  value. Before, it started from the same bits shifted up by 21 minus the bit
+  length, so such integers used 1 bucket in 32 or fewer. Two of them with the same
+  sign and bit length that share a bucket now shared one before. The shifts of different bit
+  lengths kept multiples of a power of two apart; above the table size every bit
+  length now adds its own offset for that.
+- All other keys keep their hash: larger integers, fractions, strings and BigInts.
+  A BigInt or a double equal to a small integer is hashed like the integer.
 
-Some evenly spaced keys collide with the second hash too, and the first one can be
-good again in a larger table. So such a map tries the hashes in order each time it
-grows: the first, the second, then a random one (`map_hash_random`). After the
-relink there is one record per bucket, and a chain of 5 records rejects the hash.
-The random hash is the last choice because it gives consecutive keys collisions
-and puts them in no order. With 1,000,000 evenly spaced keys that order is worth
-more than short chains, so above 65536 buckets the second hash is only rejected
-at 12 records. A map whose first hash never fails is linked
-once per growth, as before.
+A limit of 2 ** 17 or more loses for series that mix whole numbers and fractions:
+`a + i / 4` with keys around 2 ** 17 has regular chains with the old hash, and
+reading it was 0.81x to 0.90x. The factor of 3163 stays for small integers too.
+Without it they took buckets in another order than the larger integers of the same
+map, and 1,000,000 keys `1e6 + 3 * i` read at half the speed from cache misses.
 
-Strings and BigInts beyond 64 bits have one hash.
+The rule depends on the key and the size of the table, not on the other keys, so
+an emptied map keeps its table as before. Below 16 buckets there is no change: such
+a table has at most 16 records, and walking those costs no more than buckets do.
 
-`map_find_record_at` has a loop for each kind of key, and only the rest, such as
-ropes, calls `js_same_value_zero`. That and computing the bucket of a new key once
-instead of twice in `set` and `add` pay for the extra work, so small maps are not
-slower than before.
+`map_find_record_slow` and `map_find_record_other` have a loop for each kind of key,
+and only the rest, such as ropes, calls `js_same_value_zero`. The bucket of a new
+key is computed once instead of twice in `set`, `add`, `getOrInsert` and the `Set`
+operations. `map_hash_bucket` handles strings, most doubles and, below 16 buckets,
+integers, short BigInts, objects and symbols inline and calls `map_hash_bucket_slow`
+for the rest. With the call, maps of evenly spread fractions (`a + i / 1024`) were
+0.98x to build and 0.93x in `Set.prototype.intersection`, and a map with one
+integer, object or symbol took 3% to 4% more instructions on arm64, because it has
+no chain to save time on. For the same reason `map_find_record_at` looks at the
+first record of the bucket inline and calls `map_find_record_slow` only if that one
+is another key. What needs other functions, such as comparing strings, is in
+`map_find_record_other`, because saving the registers for that cost more than a
+chain of one or two records. Whether a double is an integer is read from its bits,
+because converting it there and back cost 3% in the same maps.
+
+A lookup of a key that is absent can be slower than before for small integers and
+BigInts (0.85x to 0.95x). They all shared a few buckets, so other keys nearly always
+met an empty one. Any hash that spreads the keys has this cost.
+
+Numbers can still have long chains. When
+the records of such a chain are beyond the L2 cache the short loop alone was slower
+than the old one (0.83x with 40,000 keys), so `map_prefetch_next` fetches ahead by the
+distance between the last two records, which is constant for evenly spaced keys.
+It starts after four records: in a chain of one or two it fetched memory for
+nothing, and reading 1,000,000 daily timestamps was slower.
 
 The patch also makes a string that is still in pieces (a rope) hash like the equal
 flat string: its tag and the length of every piece went into the hash, so a `Map`
@@ -471,12 +488,18 @@ longer than a context, which gives a script more time to guess its seed, so this
 patch does not do that. If a later baseline contains #1716, the patch is no longer
 needed for correct lookups and only that difference is left to weigh.
 
-`0069-map-write-deleted-records.patch` makes `JS_WriteObject` leave the deleted
-entries of a `Map` or `Set` out. An iterator keeps the record it stands on after the
-entry is deleted. The writer put the number of live entries first and then wrote every
-record. The reader then read what follows the collection from the wrong place, and when
-a live entry came after the deleted one, the copy had `undefined` instead of the last.
-quickjs-ng has the same bug, as of v0.18.0 and its master branch.
+`0069-map-write-deleted-records.patch` makes `JS_WriteObject` leave the deleted entries
+of a `Map` or `Set` out. An iterator keeps the record it stands on after the entry is
+deleted. The writer put the number of live entries first and then wrote every record.
+The reader then read what follows the collection from the wrong place, and when a live
+entry came after the deleted one, the copy had `undefined` instead of the last.
+quickjs-ng has the same bug, as of v0.18.0 and its master branch. The writer looks for a
+deleted record only at keys that are `undefined`, and writes the most frequent values
+without the stack check that nested ones need, so the check costs nothing. A tag is
+written together with the number after it, and the size of the buffer is stored once: a
+load and a store for each byte make every byte wait for the one before, and how long
+depends on the code around it. Without this, writing 1,000 small objects took up to 14%
+more cycles on arm64 for the same work.
 
 `0070-write-keeps-values.patch` makes `JS_WriteObject` write a consistent copy when a
 getter changes the value meanwhile. Reading an element of an array can call a getter, of
@@ -488,7 +511,10 @@ object must have the same properties as when the writer started on it, and a `Ma
 `Set` as many entries as announced; if not, the write throws a `TypeError`. Changed
 values are fine. The writer throws its own errors only when it is done, because
 `Error.prepareStackTrace` is script too. A value without such a getter takes no
-references. The array elements that need none are read directly and one-byte numbers are
-written inline, which pays for the bookkeeping, and some helpers are not inlined so that
-each nested level needs no more stack than before. It also throws when its buffer cannot
-grow, where it went on with a broken one.
+references. Only an object can lead to a getter, so entries and properties without one
+skip the bookkeeping, and array elements that need no getter are read directly. Strings
+are written with one store of the buffer size as well, see `0069`: with less other work
+in between, 1,000 small objects took 50% more cycles on arm64 for 30% fewer
+instructions. Some helpers are not inlined so that each nested level needs no more stack
+than before. It also throws when its buffer cannot grow, where it went on with a broken
+one.
