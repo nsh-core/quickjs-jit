@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-### Security
-
-- `quickjs-jit-stdlib`: `crypto` now uses `rsa` 0.10.0 instead of 0.10.0-rc.19, which is affected by RUSTSEC-2023-0071 / CVE-2023-49092 (Marvin attack) (#46).
-
 ### Performance
 
 - stdlib: `Buffer.write*` and `buffer.copy` take the same time in a buffer of any size. They listed the
@@ -25,6 +21,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   host's own `DOMException`, or without one an `Error` (#84).
 - stdlib: `crypto.subtle.importKey` rejects a key made for another algorithm or hash, such as a JWK with
   another `alg`, with a `DataError`. It was a `TypeMismatchError` (#84).
+
+## quickjs-jit 0.15.5 - 2026-12-30
+
+### Security
+
+- `quickjs-jit-stdlib`: `crypto` now uses `rsa` 0.10.0 instead of 0.10.0-rc.19, which is affected by
+  RUSTSEC-2023-0071 / CVE-2023-49092 (Marvin attack) (#46).
+
+### Performance
+
+- With automatic tiering, the JIT no longer copies all call feedback for every function that is
+  not ready to be recompiled. The copies grew with the number of functions times the number of call
+  sites, and stalled programs with hundreds of warm functions (#38).
+- Known cost of the `rsa` update: signing takes longer, because it now hides the private key's
+  numbers from timing. With 2048 bits, PSS goes from 0.55 to 0.98 ms and PKCS#1 v1.5 from 0.71 to
+  0.98 ms on Apple silicon (#46).
+
+### Changed
+
+- `quickjs-jit-stdlib`: RSA public keys below 1024 bits, and private keys whose two primes differ in
+  size, are rejected (#46).
+- `quickjs-jit-sys` declares `links = "quickjs_jit"`, so Cargo reports two versions of it in one
+  build instead of failing at link time (#65).
 
 ## quickjs-jit 0.15.4 - 2026-12-29
 
