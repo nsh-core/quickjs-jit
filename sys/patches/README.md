@@ -525,6 +525,7 @@ references. Only an object can lead to a getter, so entries and properties witho
 skip the bookkeeping, and array elements that need no getter are read directly. Strings
 are written with one store of the buffer size as well, see `0069`: with less other work
 in between, 1,000 small objects took 50% more cycles on arm64 for 30% fewer
-instructions. Some helpers are not inlined so that each nested level needs no more stack
-than before. It also throws when its buffer cannot grow, where it went on with a broken
-one.
+instructions. Some helpers are not inlined, to keep the stack of each nested level small:
+with clang it needs no more than before, with gcc on x86_64 176 bytes instead of 144.
+Reading the value back takes 352 or more. The writer also throws when its buffer cannot
+grow, where it went on with a broken one.
