@@ -487,3 +487,6 @@ fixes the same defect by moving the seed to the runtime. A runtime often lives m
 longer than a context, which gives a script more time to guess its seed, so this
 patch does not do that. If a later baseline contains #1716, the patch is no longer
 needed for correct lookups and only that difference is left to weigh.
+The check for -0 in a key compares its bits: gcc compared the double before it looked
+at the type of the key, which made looking up an absent string 4 instructions longer
+than without the patch.
