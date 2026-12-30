@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index 2d81bf9..978c11d 100644
+index f01cee0..c11dc1b 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -44097,9 +44097,32 @@ static void bc_put_leb128(BCWriterState *s, uint32_t v)
@@ -11,7 +11,8 @@ index 2d81bf9..978c11d 100644
 +   it again for each byte makes every byte wait for the one before. */
 +static gc_force_inline void bc_put_tag_leb128(BCWriterState *s, BCTagEnum tag,
 +                                              uint32_t v)
-+{
+ {
+-    dbuf_put_sleb128(&s->dbuf, v);
 +    DynBuf *d = &s->dbuf;
 +    uint8_t *p;
 +
@@ -30,8 +31,7 @@ index 2d81bf9..978c11d 100644
 +
 +/* the number of dbuf_put_sleb128() */
 +static inline void bc_put_int32(BCWriterState *s, int32_t v1)
- {
--    dbuf_put_sleb128(&s->dbuf, v);
++{
 +    uint32_t v = v1;
 +    bc_put_tag_leb128(s, BC_TAG_INT32, (2 * v) ^ -(v >> 31));
  }
@@ -84,7 +84,74 @@ index 2d81bf9..978c11d 100644
          break;
      case JS_TAG_FLOAT64:
          {
-@@ -60260,8 +60275,36 @@ static JSValue js_map_read(BCReaderState *s, int magic)
+@@ -44742,7 +44757,24 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
+ }
+ 
+ /* create the atom table */
+-static int JS_WriteObjectAtoms(BCWriterState *s)
++/* The version, the checksum, which is filled in after serialization, and the number
++   of atoms. The buffer starts with them, and a value without atoms is complete then:
++   it needs no second buffer, and nothing has to be moved. */
++#define BC_HEADER_SIZE 6
++
++static void bc_put_header(BCWriterState *s)
++{
++    static const uint8_t header[BC_HEADER_SIZE] = { BC_VERSION };
++
++    /* more than the header, so that a small value does not grow the buffer */
++    if (likely(!dbuf_claim(&s->dbuf, 32))) {
++        memcpy(s->dbuf.buf, header, BC_HEADER_SIZE);
++        s->dbuf.size = BC_HEADER_SIZE;
++    }
++}
++
++/* Put the atoms between the header and the value */
++static no_inline int JS_WriteObjectAtoms(BCWriterState *s)
+ {
+     JSRuntime *rt = s->ctx->rt;
+     DynBuf dbuf1;
+@@ -44750,9 +44782,8 @@ static int JS_WriteObjectAtoms(BCWriterState *s)
+ 
+     dbuf1 = s->dbuf;
+     js_dbuf_init(s->ctx, &s->dbuf);
+-    bc_put_u8(s, BC_VERSION);
+-    bc_put_u32(s, 0); // checksum, filled in after serialization
+-
++    bc_put_header(s);
++    s->dbuf.size -= s->dbuf.size != 0; /* the number of atoms */
+     bc_put_leb128(s, s->idx_to_atom_count);
+     for(i = 0; i < s->idx_to_atom_count; i++) {
+         JSAtom atom = s->idx_to_atom[i];
+@@ -44777,11 +44808,12 @@ static int JS_WriteObjectAtoms(BCWriterState *s)
+     /* XXX: could just append dbuf1 data, but it uses more memory if
+        dbuf1 is larger than dbuf */
+     atoms_size = s->dbuf.size;
+-    if (dbuf_claim(&dbuf1, atoms_size))
++    if (dbuf_claim(&dbuf1, atoms_size - BC_HEADER_SIZE))
+         goto fail;
+-    memmove(dbuf1.buf + atoms_size, dbuf1.buf, dbuf1.size);
++    memmove(dbuf1.buf + atoms_size, dbuf1.buf + BC_HEADER_SIZE,
++            dbuf1.size - BC_HEADER_SIZE);
+     memcpy(dbuf1.buf, s->dbuf.buf, atoms_size);
+-    dbuf1.size += atoms_size;
++    dbuf1.size += atoms_size - BC_HEADER_SIZE;
+     dbuf_free(&s->dbuf);
+     s->dbuf = dbuf1;
+     return 0;
+@@ -44811,10 +44843,11 @@ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
+         s->first_atom = 1;
+     js_dbuf_init(ctx, &s->dbuf);
+     js_object_list_init(&s->object_list);
++    bc_put_header(s);
+ 
+     if (JS_WriteObjectRec(s, obj))
+         goto fail;
+-    if (JS_WriteObjectAtoms(s))
++    if (s->idx_to_atom_count != 0 && JS_WriteObjectAtoms(s))
+         goto fail;
+     js_object_list_end(ctx, &s->object_list);
+     js_free(ctx, s->atom_to_idx);
+@@ -60264,8 +60297,36 @@ static JSValue js_map_read(BCReaderState *s, int magic)
      return JS_EXCEPTION;
  }
  
@@ -123,7 +190,7 @@ index 2d81bf9..978c11d 100644
  {
      struct list_head *el;
      JSMapRecord *mr;
-@@ -60270,11 +60313,14 @@ static int js_map_write(BCWriterState *s, struct JSMapState *map_state,
+@@ -60274,11 +60335,14 @@ static int js_map_write(BCWriterState *s, struct JSMapState *map_state,
      if (map_state) {
          list_for_each(el, &map_state->records) {
              mr = list_entry(el, JSMapRecord, link);

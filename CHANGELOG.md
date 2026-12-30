@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whole hash table. Integers below 2,048 shared one bucket, so with 1,000 of them each lookup was
   about 20 times slower than it is now; objects and symbols used 1 bucket in 16 (#34, after
   quickjs-ng [#1815](https://github.com/quickjs-ng/quickjs/pull/1815) by Gabriel Elkind).
+- `JS_WriteObject` is faster for small values: a small object takes about a quarter less time, and an
+  empty `Map` a ninth (#83).
 
 ### Fixed
 
