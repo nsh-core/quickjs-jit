@@ -745,7 +745,15 @@ fn write_buf<'js>(
     };
 
     let Some(target_bytes) = writable_bytes(ctx, &this.0) else {
-        return Err(Exception::throw_type(ctx, ERROR_MSG_NOT_ARRAY_BUFFER));
+        // Nothing is written to another object, or it throws.
+        if offset.saturating_add(byte_count) > this.0.len() {
+            return Err(Exception::throw_range(
+                ctx,
+                "The specified offset is out of range",
+            ));
+        }
+        ObjectBytes::from(ctx, this.0.as_inner())?;
+        return Ok(0);
     };
     let target_bytes = target_bytes?;
 
