@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - stdlib: `Buffer.writeFloat*` and `writeDouble*` accept whole numbers, which threw "Expected number", and
   a write past the end of a buffer with properties of its own throws a `RangeError` (#84).
+- stdlib: writing a number to a detached buffer throws a `TypeError`. It was a `RangeError` (#84).
 - stdlib: `crypto` errors have their name (`DataError`, `OperationError`, ...) in a host that has not
   called `exceptions::init`, instead of the text "Userdata of ... not initialized": they are the
   host's own `DOMException`, or without one an `Error` (#84).

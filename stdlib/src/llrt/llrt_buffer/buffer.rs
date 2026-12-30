@@ -483,38 +483,57 @@ fn to_string(
     encoder.encode_to_string(bytes, true).or_throw(&ctx)
 }
 
+/// The bytes of a typed array or an `ArrayBuffer`, or `None` for any other object. It asks QuickJS
+/// for the kind of object first, as looking for the bytes of another kind throws. No JS may run
+/// while the bytes are borrowed.
+fn writable_bytes<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> Option<Result<&'js mut [u8]>> {
+    let value = object.as_raw();
+    // SAFETY: both read the class of the value only.
+    let raw = if unsafe { rquickjs::qjs::JS_GetTypedArrayType(value) } >= 0 {
+        // SAFETY: it is a typed array, and `as_raw` gives the bytes of one of any type.
+        unsafe { object.ref_typed_array::<u8>() }.as_raw()
+    } else if unsafe { rquickjs::qjs::JS_IsArrayBuffer(value) } {
+        // SAFETY: it is an `ArrayBuffer`.
+        unsafe { object.ref_array_buffer() }.as_raw()
+    } else {
+        return None;
+    };
+    Some(match raw {
+        // SAFETY: QuickJS gave the range, which is that of the array.
+        Some(mut bytes) => Ok(unsafe { bytes.as_mut() }),
+        // QuickJS has thrown: the buffer is detached, or no longer reaches the array.
+        None if ctx.has_exception() => Err(rquickjs::Error::Exception),
+        None => Err(Exception::throw_type(ctx, ERROR_MSG_ARRAY_BUFFER_DETACHED)),
+    })
+}
+
 fn write<'js>(
     this: This<Object<'js>>,
     ctx: Ctx<'js>,
     string: String,
     args: Rest<Value<'js>>,
 ) -> Result<usize> {
-    let target = ObjectBytes::from(&ctx, this.0.as_inner())?;
+    let Some(target_bytes) = writable_bytes(&ctx, &this.0) else {
+        // Nothing is written to another object, or it throws.
+        get_write_parameters(&ctx, &args, this.0.len())?;
+        ObjectBytes::from(&ctx, this.0.as_inner())?;
+        return Ok(0);
+    };
+    let target_bytes = target_bytes?;
 
-    let mut writable_length = 0;
+    let (offset, length, encoding) = get_write_parameters(&ctx, &args, target_bytes.len())?;
+    let encoder = Encoder::from_str(&encoding).or_throw(&ctx)?;
 
-    if let Some((array_buffer, target_byte_length, target_byte_offset)) =
-        target.get_array_buffer()?
-    {
-        let target_bytes =
-            resolve_view_bytes(&ctx, array_buffer, target_byte_length, target_byte_offset)?;
+    let decode_bytes;
+    let source = if encoder.as_label() == "utf-8" {
+        safe_byte_slice(&string, length.min(string.len())).0
+    } else {
+        decode_bytes = encoder.decode_from_string(string).or_throw(&ctx)?;
+        &decode_bytes[..length.min(decode_bytes.len())]
+    };
+    target_bytes[offset..offset + source.len()].copy_from_slice(source);
 
-        let (offset, length, encoding) = get_write_parameters(&ctx, &args, target_bytes.len())?;
-        let encoder = Encoder::from_str(&encoding).or_throw(&ctx)?;
-
-        if encoder.as_label() == "utf-8" {
-            let (source_slice, valid_length) = safe_byte_slice(&string, length.min(string.len()));
-            writable_length = valid_length;
-            target_bytes[offset..offset + writable_length].copy_from_slice(source_slice);
-        } else {
-            let decode_bytes = encoder.decode_from_string(string).or_throw(&ctx)?;
-            writable_length = length.min(decode_bytes.len());
-            target_bytes[offset..offset + writable_length]
-                .copy_from_slice(&decode_bytes[..writable_length]);
-        };
-    }
-
-    Ok(writable_length)
+    Ok(source.len())
 }
 
 fn get_write_parameters<'js>(
@@ -732,13 +751,10 @@ fn write_buf<'js>(
         }
     };
 
-    let target = ObjectBytes::from(ctx, this.0.as_inner())?;
-    let Some((array_buffer, target_byte_length, target_byte_offset)) = target.get_array_buffer()?
-    else {
-        return Err(Exception::throw_message(ctx, ERROR_MSG_NOT_ARRAY_BUFFER));
+    let Some(target_bytes) = writable_bytes(ctx, &this.0) else {
+        return Err(Exception::throw_type(ctx, ERROR_MSG_NOT_ARRAY_BUFFER));
     };
-    let target_bytes =
-        resolve_view_bytes(ctx, array_buffer, target_byte_length, target_byte_offset)?;
+    let target_bytes = target_bytes?;
 
     let end = offset.saturating_add(byte_count);
     let Some(target_bytes) = target_bytes.get_mut(offset..end) else {

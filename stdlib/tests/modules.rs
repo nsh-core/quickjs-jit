@@ -300,12 +300,25 @@ fn writes_end_at_the_last_byte() {
         same('past the view', thrown(() => view.writeUInt32BE(1, 1)), 'RangeError');
         same('around the view', Buffer.from(view.buffer).toString('hex'), '0000010203040000');
 
-        const detached = Buffer.alloc(4);
+        const detached = Object.defineProperty(Buffer.alloc(4), 'length', { value: 'none' });
         detached.buffer.transfer();
-        for (const f of [() => detached.writeUInt8(1), () => detached.writeUInt8(1, 4)]) {
-            if (thrown(f).startsWith('returned')) throw Error(`detached: ${thrown(f)}`);
+        for (const f of [() => detached.writeUInt8(1), () => detached.writeUInt8(1, 4), () => detached.write('a')]) {
+            same('detached', thrown(f), 'TypeError');
         }
-        if (thrown(() => Buffer.prototype.writeUInt8.call({}, 1)).startsWith('returned')) throw Error('no bytes');
+        for (const bytes of [new Uint16Array(new ArrayBuffer(8), 2, 2), new Uint8ClampedArray(new ArrayBuffer(8), 2, 4)]) {
+            same('another array', Buffer.prototype.writeUInt32BE.call(bytes, 0x01020304), 4);
+            same('past another array', thrown(() => Buffer.prototype.writeUInt32BE.call(bytes, 1, 1)), 'RangeError');
+            same('around another array', Buffer.from(bytes.buffer).toString('hex'), '0000010203040000');
+        }
+        const arrayBuffer = new ArrayBuffer(4);
+        same('an ArrayBuffer', Buffer.prototype.writeUInt16BE.call(arrayBuffer, 0x0102, 2), 4);
+        same('text', Buffer.prototype.write.call(arrayBuffer, 'ab', 1), 2);
+        same('its bytes', new Uint8Array(arrayBuffer).join(), '0,97,98,2');
+        for (const object of [{}, [1, 2], new DataView(arrayBuffer), new Proxy(Buffer.alloc(4), {})]) {
+            same('no bytes', thrown(() => Buffer.prototype.writeUInt8.call(object, 1)), 'TypeError');
+        }
+        same('text to no bytes', Buffer.prototype.write.call({}, 'ab'), 0);
+        same('text past no bytes', thrown(() => Buffer.prototype.write.call({}, 'ab', 1)), 'RangeError');
     "#,
     );
 }
