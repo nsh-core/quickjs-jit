@@ -1862,9 +1862,14 @@ fn import_symmetric_key<'js>(
         #[cfg(feature = "crypto")]
         KeyFormatData::Jwk(object) => {
             validate_jwk_kty(ctx, &object, "oct")?;
+            let k = get_jwk_required_string(ctx, &object, "k")?;
+            let alg = get_jwk_optional_string(ctx, &object, "alg")?;
+            if let (Some(alg), Some(hash)) = (&alg, hash) {
+                validate_symmetric_alg(ctx, alg, "HS", hash.as_numeric_str())?;
+            }
             (
-                get_jwk_required_bytes(ctx, &object, "k")?,
-                get_jwk_optional_string(ctx, &object, "alg")?,
+                bytes_from_b64_url_safe(k.as_bytes()).or_throw_data_error(ctx)?,
+                alg,
             )
         }
         KeyFormatData::Raw(object_bytes) | KeyFormatData::RawSecret(object_bytes) => {
@@ -1874,28 +1879,37 @@ fn import_symmetric_key<'js>(
     };
     let length = bytes.len() * 8;
 
-    // Without a hash the algorithm is an AES one.
-    let (prefix, suffix) = match (hash, length) {
-        (Some(hash), _) => ("HS", hash.as_numeric_str()),
-        (None, 128) => ("A128", &algorithm_name["AES-".len()..]),
-        (None, 192) => ("A192", &algorithm_name["AES-".len()..]),
-        (None, 256) => ("A256", &algorithm_name["AES-".len()..]),
-        _ => {
-            return Err(DOMException::data_error(
-                ctx,
-                format!("AES keys must be 128, 192 or 256 bits, not {length}"),
-            ))
+    // Without a hash the algorithm is an AES one, whose `alg` has the key's length.
+    if hash.is_none() {
+        let prefix = match length {
+            128 => "A128",
+            192 => "A192",
+            256 => "A256",
+            _ => {
+                return Err(DOMException::data_error(
+                    ctx,
+                    format!("AES keys must be 128, 192 or 256 bits, not {length}"),
+                ))
+            }
+        };
+        if let Some(alg) = alg {
+            validate_symmetric_alg(ctx, &alg, prefix, &algorithm_name["AES-".len()..])?;
         }
-    };
-    if alg.is_some_and(|alg| alg.strip_prefix(prefix) != Some(suffix)) {
-        return Err(DOMException::data_error(
-            ctx,
-            format!("JWK 'alg' parameter must be '{prefix}{suffix}'"),
-        ));
     }
 
     *data = bytes;
     Ok(length)
+}
+
+/// A JWK's `alg` has to be the key's own.
+fn validate_symmetric_alg(ctx: &Ctx<'_>, alg: &str, prefix: &str, suffix: &str) -> Result<()> {
+    if alg.strip_prefix(prefix) == Some(suffix) {
+        return Ok(());
+    }
+    Err(DOMException::data_error(
+        ctx,
+        ["JWK 'alg' parameter must be '", prefix, suffix, "'"].concat(),
+    ))
 }
 
 // EC algorithm OID for validation
