@@ -490,6 +490,9 @@ needed for correct lookups and only that difference is left to weigh.
 The check for -0 in a key compares its bits: gcc compared the double before it looked
 at the type of the key, which made looking up an absent string 4 instructions longer
 than without the patch.
+A string looked up in a bucket with one string is compared without the call that
+walks a chain. On Apple silicon that call made looking up an absent string up to
+19% slower than without 0067, in some positions of the code.
 
 `0069-map-write-deleted-records.patch` makes `JS_WriteObject` leave the deleted entries
 of a `Map` or `Set` out. An iterator keeps the record it stands on after the entry is

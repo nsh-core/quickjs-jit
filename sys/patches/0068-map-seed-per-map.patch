@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index 0206842..f01cee0 100644
+index 0206842..2aab1e2 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -758,7 +758,7 @@ struct JSContext {
@@ -96,7 +96,21 @@ index 0206842..f01cee0 100644
     first record, and need no call then. */
  static gc_force_inline JSMapRecord *map_find_record_at(JSContext *ctx, JSMapState *s,
                                                         JSValueConst key, uint32_t h)
-@@ -59581,7 +59586,7 @@ static gc_force_inline JSMapRecord *map_find_record_at(JSContext *ctx, JSMapStat
+@@ -59573,15 +59578,20 @@ static gc_force_inline JSMapRecord *map_find_record_at(JSContext *ctx, JSMapStat
+     u1.d = JS_VALUE_GET_FLOAT64(mr->key);
+     if (u.u64 == u1.u64 && JS_VALUE_GET_TAG(key) == JS_VALUE_GET_TAG(mr->key))
+         return mr;
+-    if (JS_VALUE_GET_TAG(key) == JS_TAG_STRING)
++    if (JS_VALUE_GET_TAG(key) == JS_TAG_STRING) {
++        /* one string: compare it here, a call to walk the chain costs more */
++        if (el->next == head && JS_VALUE_GET_TAG(mr->key) == JS_TAG_STRING)
++            return js_string_eq(JS_VALUE_GET_STRING(mr->key),
++                                JS_VALUE_GET_STRING(key)) ? mr : NULL;
+         return map_find_record_other(ctx, head, key);
++    }
+     return map_find_record_slow(ctx, head, key);
+ }
+ 
  static JSMapRecord *map_find_record(JSContext *ctx, JSMapState *s,
                                      JSValueConst key)
  {
@@ -105,7 +119,7 @@ index 0206842..f01cee0 100644
  }
  
  static void map_hash_resize(JSContext *ctx, JSMapState *s)
-@@ -59607,7 +59612,7 @@ static void map_hash_resize(JSContext *ctx, JSMapState *s)
+@@ -59607,7 +59617,7 @@ static void map_hash_resize(JSContext *ctx, JSMapState *s)
      list_for_each(el, &s->records) {
          mr = list_entry(el, JSMapRecord, link);
          if (!mr->empty) {
@@ -114,7 +128,7 @@ index 0206842..f01cee0 100644
              list_add_tail(&mr->hash_link, &new_hash_table[h]);
          }
      }
-@@ -59635,7 +59640,7 @@ static JSWeakRefRecord **get_first_weak_ref(JSValueConst key)
+@@ -59635,7 +59645,7 @@ static JSWeakRefRecord **get_first_weak_ref(JSValueConst key)
          return NULL; // pacify compiler
  }
  
@@ -123,7 +137,7 @@ index 0206842..f01cee0 100644
  static JSMapRecord *map_add_record_at(JSContext *ctx, JSMapState *s,
                                        JSValueConst key, uint32_t h)
  {
-@@ -59672,7 +59677,7 @@ static JSMapRecord *map_add_record_at(JSContext *ctx, JSMapState *s,
+@@ -59672,7 +59682,7 @@ static JSMapRecord *map_add_record_at(JSContext *ctx, JSMapState *s,
  static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
                                     JSValueConst key)
  {
@@ -132,7 +146,7 @@ index 0206842..f01cee0 100644
  }
  
  /* Remove the weak reference from the object weak
-@@ -59747,7 +59752,7 @@ static JSValue js_map_set(JSContext *ctx, JSValueConst this_val,
+@@ -59747,7 +59757,7 @@ static JSValue js_map_set(JSContext *ctx, JSValueConst this_val,
          value = JS_UNDEFINED;
      else
          value = argv[1];
@@ -141,7 +155,7 @@ index 0206842..f01cee0 100644
      mr = map_find_record_at(ctx, s, key, h);
      if (mr) {
          JS_FreeValue(ctx, mr->value);
-@@ -59795,7 +59800,7 @@ static JSValue js_map_getOrInsert(JSContext *ctx, JSValueConst this_val,
+@@ -59795,7 +59805,7 @@ static JSValue js_map_getOrInsert(JSContext *ctx, JSValueConst this_val,
      key = map_normalize_key_const(ctx, argv[0]);
      if (s->is_weak && !is_valid_weakref_target(key))
          return JS_ThrowTypeError(ctx, "invalid value used as WeakMap key");
@@ -150,7 +164,7 @@ index 0206842..f01cee0 100644
      mr = map_find_record_at(ctx, s, key, h);
      if (!mr) {
          if (computed) {
-@@ -59803,7 +59808,7 @@ static JSValue js_map_getOrInsert(JSContext *ctx, JSValueConst this_val,
+@@ -59803,7 +59813,7 @@ static JSValue js_map_getOrInsert(JSContext *ctx, JSValueConst this_val,
              if (JS_IsException(value))
                  return JS_EXCEPTION;
              /* the callback may have changed the map */
@@ -159,7 +173,7 @@ index 0206842..f01cee0 100644
              mr = map_find_record_at(ctx, s, key, h);
              if (mr)
                  map_delete_record(ctx->rt, s, mr);
-@@ -60578,7 +60583,7 @@ static JSValue js_set_intersection(JSContext *ctx, JSValueConst this_val,
+@@ -60578,7 +60588,7 @@ static JSValue js_set_intersection(JSContext *ctx, JSValueConst this_val,
                  JS_FreeValue(ctx, item);
                  continue;
              }
@@ -168,7 +182,7 @@ index 0206842..f01cee0 100644
              if (map_find_record_at(ctx, t, item, h)) {
                  JS_FreeValue(ctx, item); // no duplicates
              } else if ((mr = map_add_record_at(ctx, t, item, h))) {
-@@ -60607,7 +60612,7 @@ static JSValue js_set_intersection(JSContext *ctx, JSValueConst this_val,
+@@ -60607,7 +60617,7 @@ static JSValue js_set_intersection(JSContext *ctx, JSValueConst this_val,
              ok = JS_ToBoolFree(ctx, rv); // returns -1 if rv is JS_EXCEPTION
              if (ok > 0) {
                  item = map_normalize_key(ctx, item);
@@ -177,7 +191,7 @@ index 0206842..f01cee0 100644
                  if (map_find_record_at(ctx, t, item, h)) {
                      JS_FreeValue(ctx, item); // no duplicates
                  } else if ((mr = map_add_record_at(ctx, t, item, h))) {
-@@ -60698,7 +60703,7 @@ static JSValue js_set_difference(JSContext *ctx, JSValueConst this_val,
+@@ -60698,7 +60708,7 @@ static JSValue js_set_difference(JSContext *ctx, JSValueConst this_val,
              ok = JS_ToBoolFree(ctx, rv); // returns -1 if rv is JS_EXCEPTION
              if (ok == 0) {
                  item = map_normalize_key(ctx, item);
@@ -186,7 +200,7 @@ index 0206842..f01cee0 100644
                  if (map_find_record_at(ctx, t, item, h)) {
                      JS_FreeValue(ctx, item); // no duplicates
                  } else if ((mr = map_add_record_at(ctx, t, item, h))) {
-@@ -60786,7 +60791,7 @@ static JSValue js_set_symmetricDifference(JSContext *ctx, JSValueConst this_val,
+@@ -60786,7 +60796,7 @@ static JSValue js_set_symmetricDifference(JSContext *ctx, JSValueConst this_val,
          //   mutating iterator erased it
          item = map_normalize_key(ctx, item);
          present = (NULL != map_find_record(ctx, s, item));
