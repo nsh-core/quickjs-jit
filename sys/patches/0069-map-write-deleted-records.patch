@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index f01cee0..c11dc1b 100644
+index f01cee0..96d86ad 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -44097,9 +44097,32 @@ static void bc_put_leb128(BCWriterState *s, uint32_t v)
@@ -98,8 +98,8 @@ index f01cee0..c11dc1b 100644
 +{
 +    static const uint8_t header[BC_HEADER_SIZE] = { BC_VERSION };
 +
-+    /* more than the header, so that a small value does not grow the buffer */
-+    if (likely(!dbuf_claim(&s->dbuf, 32))) {
++    /* 28: growing from 1 byte gets there too, so a large value peaks no higher */
++    if (likely(!dbuf_claim(&s->dbuf, 28))) {
 +        memcpy(s->dbuf.buf, header, BC_HEADER_SIZE);
 +        s->dbuf.size = BC_HEADER_SIZE;
 +    }
