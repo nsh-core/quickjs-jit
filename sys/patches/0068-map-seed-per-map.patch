@@ -1,7 +1,8 @@
 diff --git a/quickjs.c b/quickjs.c
+index 0206842..2d81bf9 100644
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -758,7 +758,7 @@
+@@ -758,7 +758,7 @@ struct JSContext {
      double time_origin;
  
      uint64_t random_state;
@@ -10,7 +11,7 @@ diff --git a/quickjs.c b/quickjs.c
  
      /* when the counter reaches zero, JSRutime.interrupt_handler is called */
      int interrupt_counter;
-@@ -809,6 +809,8 @@
+@@ -809,6 +809,8 @@ typedef struct JSMapRecord {
  
  typedef struct JSMapState {
      bool is_weak; /* true if WeakSet/WeakMap */
@@ -19,7 +20,7 @@ diff --git a/quickjs.c b/quickjs.c
      struct list_head records; /* list of JSMapRecord.link */
      uint32_t record_count;
      struct list_head *hash_table;
-@@ -59145,6 +59147,7 @@
+@@ -59145,6 +59147,7 @@ static JSValue js_map_constructor(JSContext *ctx, JSValueConst new_target,
      s->is_weak = is_weak;
      JS_SetOpaqueInternal(obj, s);
      s->hash_size = 1;
@@ -27,7 +28,7 @@ diff --git a/quickjs.c b/quickjs.c
      s->hash_table = js_malloc(ctx, sizeof(s->hash_table[0]) * s->hash_size);
      if (!s->hash_table)
          goto fail;
-@@ -59259,8 +59262,7 @@
+@@ -59259,8 +59262,7 @@ static JSValueConst map_normalize_key_const(JSContext *ctx, JSValueConst key)
     less than 16 buckets has at most 16 records, and walking those costs no more
     than buckets do. The rule depends on the key and on the size of the table only,
     never on the other keys. */
@@ -37,7 +38,7 @@ diff --git a/quickjs.c b/quickjs.c
  {
      uint32_t tag = JS_VALUE_GET_NORM_TAG(key);
      uint32_t h;
-@@ -59333,13 +59335,12 @@
+@@ -59333,15 +59335,14 @@ static no_inline uint32_t map_hash_bucket_slow(JSContext *ctx, JSMapState *s,
          h = 0;
          break;
      }
@@ -45,37 +46,38 @@ diff --git a/quickjs.c b/quickjs.c
 +    return (h ^ s->hash_seed ^ hash32(tag)) & mask;
  }
  
- /* Most doubles need three operations and no call. Without this, maps of evenly
-    spread fractions were slower to fill than before the special cases above. */
+ /* The keys of a small table, most doubles and all strings need no call but the one
+    that reads the characters. In a map with one key there is no chain to save time
+    on, so a second call for the bucket made it slower than before the special cases
+    above. The results are those of map_hash_bucket_slow(). */
 -static gc_force_inline uint32_t map_hash_bucket(JSContext *ctx, JSMapState *s,
 -                                                JSValueConst key)
 +static gc_force_inline uint32_t map_hash_bucket(JSMapState *s, JSValueConst key)
  {
-     if (JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(key))) {
-         uint32_t mask = s->hash_size - 1;
-@@ -59347,10 +59348,10 @@
-         u.d = JS_VALUE_GET_FLOAT64(key);
-         if (likely((mask < 15 || (u.u64 & 0x1fffffffff) != 0) && !isnan(u.d)))
-             /* the same as at hash_plain */
--            return ((u.u32[0] ^ u.u32[1]) * 3163 ^ ctx->hash_seed ^
-+            return ((u.u32[0] ^ u.u32[1]) * 3163 ^ s->hash_seed ^
-                     hash32(JS_TAG_FLOAT64)) & mask;
+     uint32_t tag = JS_VALUE_GET_TAG(key);
+     uint32_t mask = s->hash_size - 1;
+@@ -59370,9 +59371,9 @@ static gc_force_inline uint32_t map_hash_bucket(JSContext *ctx, JSMapState *s,
+         tag = JS_TAG_FLOAT64;
+     } else {
+     slow:
+-        return map_hash_bucket_slow(ctx, s, key);
++        return map_hash_bucket_slow(s, key);
      }
--    return map_hash_bucket_slow(ctx, s, key);
-+    return map_hash_bucket_slow(s, key);
+-    return (h ^ ctx->hash_seed ^ hash32(tag)) & mask;
++    return (h ^ s->hash_seed ^ hash32(tag)) & mask;
  }
  
  /* Out of line, because js_strict_eq2() needs a large stack frame. */
-@@ -59374,7 +59375,7 @@
-     *pprev = el;
+@@ -59556,7 +59557,7 @@ static no_inline JSMapRecord *map_find_record_slow(JSContext *ctx,
+     return NULL;
  }
  
--/* 'h' is map_hash_bucket(ctx, s, key) */
-+/* 'h' is map_hash_bucket(s, key) */
- static JSMapRecord *map_find_record_at(JSContext *ctx, JSMapState *s,
-                                        JSValueConst key, uint32_t h)
- {
-@@ -59523,7 +59524,7 @@
+-/* 'h' is map_hash_bucket(ctx, s, key). Most lookups end at an empty bucket or at the
++/* 'h' is map_hash_bucket(s, key). Most lookups end at an empty bucket or at the
+    first record, and need no call then. */
+ static gc_force_inline JSMapRecord *map_find_record_at(JSContext *ctx, JSMapState *s,
+                                                        JSValueConst key, uint32_t h)
+@@ -59581,7 +59582,7 @@ static gc_force_inline JSMapRecord *map_find_record_at(JSContext *ctx, JSMapStat
  static JSMapRecord *map_find_record(JSContext *ctx, JSMapState *s,
                                      JSValueConst key)
  {
@@ -84,7 +86,7 @@ diff --git a/quickjs.c b/quickjs.c
  }
  
  static void map_hash_resize(JSContext *ctx, JSMapState *s)
-@@ -59549,7 +59550,7 @@
+@@ -59607,7 +59608,7 @@ static void map_hash_resize(JSContext *ctx, JSMapState *s)
      list_for_each(el, &s->records) {
          mr = list_entry(el, JSMapRecord, link);
          if (!mr->empty) {
@@ -93,7 +95,7 @@ diff --git a/quickjs.c b/quickjs.c
              list_add_tail(&mr->hash_link, &new_hash_table[h]);
          }
      }
-@@ -59577,7 +59578,7 @@
+@@ -59635,7 +59636,7 @@ static JSWeakRefRecord **get_first_weak_ref(JSValueConst key)
          return NULL; // pacify compiler
  }
  
@@ -102,7 +104,7 @@ diff --git a/quickjs.c b/quickjs.c
  static JSMapRecord *map_add_record_at(JSContext *ctx, JSMapState *s,
                                        JSValueConst key, uint32_t h)
  {
-@@ -59614,7 +59615,7 @@
+@@ -59672,7 +59673,7 @@ static JSMapRecord *map_add_record_at(JSContext *ctx, JSMapState *s,
  static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
                                     JSValueConst key)
  {
@@ -111,7 +113,7 @@ diff --git a/quickjs.c b/quickjs.c
  }
  
  /* Remove the weak reference from the object weak
-@@ -59689,7 +59690,7 @@
+@@ -59747,7 +59748,7 @@ static JSValue js_map_set(JSContext *ctx, JSValueConst this_val,
          value = JS_UNDEFINED;
      else
          value = argv[1];
@@ -120,7 +122,7 @@ diff --git a/quickjs.c b/quickjs.c
      mr = map_find_record_at(ctx, s, key, h);
      if (mr) {
          JS_FreeValue(ctx, mr->value);
-@@ -59737,7 +59738,7 @@
+@@ -59795,7 +59796,7 @@ static JSValue js_map_getOrInsert(JSContext *ctx, JSValueConst this_val,
      key = map_normalize_key_const(ctx, argv[0]);
      if (s->is_weak && !is_valid_weakref_target(key))
          return JS_ThrowTypeError(ctx, "invalid value used as WeakMap key");
@@ -129,7 +131,7 @@ diff --git a/quickjs.c b/quickjs.c
      mr = map_find_record_at(ctx, s, key, h);
      if (!mr) {
          if (computed) {
-@@ -59745,7 +59746,7 @@
+@@ -59803,7 +59804,7 @@ static JSValue js_map_getOrInsert(JSContext *ctx, JSValueConst this_val,
              if (JS_IsException(value))
                  return JS_EXCEPTION;
              /* the callback may have changed the map */
@@ -138,7 +140,7 @@ diff --git a/quickjs.c b/quickjs.c
              mr = map_find_record_at(ctx, s, key, h);
              if (mr)
                  map_delete_record(ctx->rt, s, mr);
-@@ -60520,7 +60521,7 @@
+@@ -60578,7 +60579,7 @@ static JSValue js_set_intersection(JSContext *ctx, JSValueConst this_val,
                  JS_FreeValue(ctx, item);
                  continue;
              }
@@ -147,7 +149,7 @@ diff --git a/quickjs.c b/quickjs.c
              if (map_find_record_at(ctx, t, item, h)) {
                  JS_FreeValue(ctx, item); // no duplicates
              } else if ((mr = map_add_record_at(ctx, t, item, h))) {
-@@ -60549,7 +60550,7 @@
+@@ -60607,7 +60608,7 @@ static JSValue js_set_intersection(JSContext *ctx, JSValueConst this_val,
              ok = JS_ToBoolFree(ctx, rv); // returns -1 if rv is JS_EXCEPTION
              if (ok > 0) {
                  item = map_normalize_key(ctx, item);
@@ -156,7 +158,7 @@ diff --git a/quickjs.c b/quickjs.c
                  if (map_find_record_at(ctx, t, item, h)) {
                      JS_FreeValue(ctx, item); // no duplicates
                  } else if ((mr = map_add_record_at(ctx, t, item, h))) {
-@@ -60640,7 +60641,7 @@
+@@ -60698,7 +60699,7 @@ static JSValue js_set_difference(JSContext *ctx, JSValueConst this_val,
              ok = JS_ToBoolFree(ctx, rv); // returns -1 if rv is JS_EXCEPTION
              if (ok == 0) {
                  item = map_normalize_key(ctx, item);
@@ -165,7 +167,7 @@ diff --git a/quickjs.c b/quickjs.c
                  if (map_find_record_at(ctx, t, item, h)) {
                      JS_FreeValue(ctx, item); // no duplicates
                  } else if ((mr = map_add_record_at(ctx, t, item, h))) {
-@@ -60728,7 +60729,7 @@
+@@ -60786,7 +60787,7 @@ static JSValue js_set_symmetricDifference(JSContext *ctx, JSValueConst this_val,
          //   mutating iterator erased it
          item = map_normalize_key(ctx, item);
          present = (NULL != map_find_record(ctx, s, item));

@@ -445,13 +445,20 @@ The rule depends on the key and the size of the table, not on the other keys, so
 an emptied map keeps its table as before. Below 16 buckets there is no change: such
 a table has at most 16 records, and walking those costs no more than buckets do.
 
-`map_find_record_at` has a loop for each kind of key, and only the rest, such as
-ropes, calls `js_same_value_zero`. The bucket of a new key is computed once instead
-of twice in `set`, `add`, `getOrInsert` and the `Set` operations. `map_hash_bucket`
-handles most doubles inline and calls `map_hash_bucket_slow` for the rest. With the
-call, maps of evenly spread fractions (`a + i / 1024`) were 0.98x to build and 0.93x
-in `Set.prototype.intersection`. Whether a double is an integer is read from its
-bits, because converting it there and back cost 3% in the same maps.
+`map_find_record_slow` and `map_find_record_other` have a loop for each kind of key,
+and only the rest, such as ropes, calls `js_same_value_zero`. The bucket of a new
+key is computed once instead of twice in `set`, `add`, `getOrInsert` and the `Set`
+operations. `map_hash_bucket` handles strings, most doubles and, below 16 buckets,
+integers, short BigInts, objects and symbols inline and calls `map_hash_bucket_slow`
+for the rest. With the call, maps of evenly spread fractions (`a + i / 1024`) were
+0.98x to build and 0.93x in `Set.prototype.intersection`, and a map with one
+integer, object or symbol took 3% to 4% more instructions on arm64, because it has
+no chain to save time on. For the same reason `map_find_record_at` looks at the
+first record of the bucket inline and calls `map_find_record_slow` only if that one
+is another key. What needs other functions, such as comparing strings, is in
+`map_find_record_other`, because saving the registers for that cost more than a
+chain of one or two records. Whether a double is an integer is read from its bits,
+because converting it there and back cost 3% in the same maps.
 
 A lookup of a key that is absent can be slower than before for small integers and
 BigInts (0.85x to 0.95x). They all shared a few buckets, so other keys nearly always
