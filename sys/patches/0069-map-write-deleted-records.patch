@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index f01cee0..96d86ad 100644
+index 2aab1e2..c662359 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -44097,9 +44097,32 @@ static void bc_put_leb128(BCWriterState *s, uint32_t v)
@@ -11,8 +11,7 @@ index f01cee0..96d86ad 100644
 +   it again for each byte makes every byte wait for the one before. */
 +static gc_force_inline void bc_put_tag_leb128(BCWriterState *s, BCTagEnum tag,
 +                                              uint32_t v)
- {
--    dbuf_put_sleb128(&s->dbuf, v);
++{
 +    DynBuf *d = &s->dbuf;
 +    uint8_t *p;
 +
@@ -31,7 +30,8 @@ index f01cee0..96d86ad 100644
 +
 +/* the number of dbuf_put_sleb128() */
 +static inline void bc_put_int32(BCWriterState *s, int32_t v1)
-+{
+ {
+-    dbuf_put_sleb128(&s->dbuf, v);
 +    uint32_t v = v1;
 +    bc_put_tag_leb128(s, BC_TAG_INT32, (2 * v) ^ -(v >> 31));
  }
@@ -151,7 +151,7 @@ index f01cee0..96d86ad 100644
          goto fail;
      js_object_list_end(ctx, &s->object_list);
      js_free(ctx, s->atom_to_idx);
-@@ -60264,8 +60297,36 @@ static JSValue js_map_read(BCReaderState *s, int magic)
+@@ -60269,8 +60302,36 @@ static JSValue js_map_read(BCReaderState *s, int magic)
      return JS_EXCEPTION;
  }
  
@@ -190,7 +190,7 @@ index f01cee0..96d86ad 100644
  {
      struct list_head *el;
      JSMapRecord *mr;
-@@ -60274,11 +60335,14 @@ static int js_map_write(BCWriterState *s, struct JSMapState *map_state,
+@@ -60279,11 +60340,14 @@ static int js_map_write(BCWriterState *s, struct JSMapState *map_state,
      if (map_state) {
          list_for_each(el, &map_state->records) {
              mr = list_entry(el, JSMapRecord, link);
