@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index c11dc1b..03e70d6 100644
+index 96d86ad..ae5e402 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -44015,6 +44015,45 @@ typedef enum BCTagEnum {
