@@ -1,6 +1,7 @@
 //! QuickJS runtime related types.
 
 mod base;
+pub(crate) mod enter;
 mod exotic;
 pub(crate) mod opaque;
 pub(crate) mod raw;

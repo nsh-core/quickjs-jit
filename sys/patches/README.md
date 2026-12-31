@@ -407,3 +407,15 @@ frees the key and the value, so the reference of the map is enough to keep the
 record until its successor is read. `FinalizationRegistry.unregister()` links
 the entries it removed in one direction only. It and `register()` compare
 objects and symbols as pointers, without the general SameValue.
+
+`0067-host-calls.patch` adds, behind `CONFIG_HOST_CALLS` (the `host-calls`
+feature, which `parallel` of the core crate turns on), what a host needs that may
+move a runtime between threads. It has to update the stack top before it runs
+JavaScript, but `JS_UpdateStackTop` before a call nested in another one starts
+the limit of `JS_SetMaxStackSize` over. `JS_HostCall`, `JS_HostCallConstructor`,
+`JS_HostEval`, `JS_HostEvalFunction` and `JS_HostExecutePendingJob` update it in
+the outermost call only, and then do what the functions without `Host` do. A
+flag in `JSRuntime` tells that a call is in progress; it takes the place of
+padding, so no other field moves. `JS_HostCallConstructor` has an inlined copy of
+`JS_CallConstructorInternal`, or it would cost a call more than
+`JS_CallConstructor`. Without the define the engine is as before.

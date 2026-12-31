@@ -96,3 +96,6 @@ disable-assertions = []
 young-gc = []
 # Run a young collection at nearly every object allocation, for tests
 young-gc-stress = ["young-gc"]
+
+# Functions that enter the engine for a host which moves runtimes between threads
+host-calls = []

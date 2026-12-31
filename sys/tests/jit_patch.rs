@@ -98,6 +98,7 @@ fn copy_patches(destination: &std::path::Path) {
         "0064-out-of-memory-leaks.patch",
         "0065-slice-atoms-keep-parent.patch",
         "0066-cheaper-record-release.patch",
+        "0067-host-calls.patch",
     ] {
         fs::copy(source.join(patch), destination.join(patch)).unwrap();
     }

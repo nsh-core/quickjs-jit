@@ -284,6 +284,42 @@ unsafe extern "C" {
     pub fn JS_UpdateStackTop(rt: *mut JSRuntime);
 }
 unsafe extern "C" {
+    pub fn JS_HostCall(
+        ctx: *mut JSContext,
+        func_obj: JSValue,
+        this_obj: JSValue,
+        argc: ::core::ffi::c_int,
+        argv: *mut JSValue,
+    ) -> JSValue;
+}
+unsafe extern "C" {
+    pub fn JS_HostCallConstructor(
+        ctx: *mut JSContext,
+        func_obj: JSValue,
+        new_target: JSValue,
+        argc: ::core::ffi::c_int,
+        argv: *mut JSValue,
+    ) -> JSValue;
+}
+unsafe extern "C" {
+    pub fn JS_HostEval(
+        ctx: *mut JSContext,
+        input: *const ::core::ffi::c_char,
+        input_len: size_t,
+        filename: *const ::core::ffi::c_char,
+        eval_flags: ::core::ffi::c_int,
+    ) -> JSValue;
+}
+unsafe extern "C" {
+    pub fn JS_HostEvalFunction(ctx: *mut JSContext, fun_obj: JSValue) -> JSValue;
+}
+unsafe extern "C" {
+    pub fn JS_HostExecutePendingJob(
+        rt: *mut JSRuntime,
+        pctx: *mut *mut JSContext,
+    ) -> ::core::ffi::c_int;
+}
+unsafe extern "C" {
     pub fn JS_NewRuntime2(
         mf: *const JSMallocFunctions,
         opaque: *mut ::core::ffi::c_void,

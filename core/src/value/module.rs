@@ -10,8 +10,8 @@ use core::{
 };
 
 use crate::{
-    atom::PredefinedAtom, qjs, Atom, Ctx, Error, FromAtom, FromJs, IntoAtom, IntoJs, Object,
-    Promise, Result, Value,
+    atom::PredefinedAtom, qjs, runtime::enter, Atom, Ctx, Error, FromAtom, FromJs, IntoAtom,
+    IntoJs, Object, Promise, Result, Value,
 };
 
 #[derive(Default)]
@@ -395,13 +395,10 @@ impl<'js> Module<'js, Declared> {
     /// The return value of the promise is the JavaScript value undefined.
     pub fn eval(self) -> Result<(Module<'js, Evaluated>, Promise<'js>)> {
         let ret = unsafe {
-            #[cfg(feature = "parallel")]
-            qjs::JS_UpdateStackTop(qjs::JS_GetRuntime(self.ctx.as_ptr()));
-
             // JS_EvalFunction `free's` the module so we should dup first
             let v = qjs::JS_MKPTR(qjs::JS_TAG_MODULE, self.ptr.as_ptr().cast());
             qjs::JS_DupValue(self.ctx.as_ptr(), v);
-            qjs::JS_EvalFunction(self.ctx.as_ptr(), v)
+            enter::JS_EvalFunction(self.ctx.as_ptr(), v)
         };
         let ret = unsafe { self.ctx.handle_exception(ret)? };
         let promise = unsafe { Promise::from_js_value(self.ctx.clone(), ret) };

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- With the `parallel` feature, `set_max_stack_size` holds when Rust functions call back into
+  JavaScript. Nested calls no longer move the stack top, so deep recursion through them throws a
+  `RangeError` instead of overflowing the native stack (DelSkayn/rquickjs#833).
+
 ## quickjs-jit 0.15.5 - 2026-12-30
 
 ### Security

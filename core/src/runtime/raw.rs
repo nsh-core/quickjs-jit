@@ -14,7 +14,9 @@ use crate::{
     Ctx, Error, Result, Value,
 };
 
-use super::{opaque::Opaque, InterruptHandler, PromiseHook, PromiseHookType, RejectionTracker};
+use super::{
+    enter, opaque::Opaque, InterruptHandler, PromiseHook, PromiseHookType, RejectionTracker,
+};
 
 const DUMP_BYTECODE_FINAL: u64 = 0x01;
 const DUMP_BYTECODE_PASS2: u64 = 0x02;
@@ -431,7 +433,7 @@ impl RawRuntime {
         #[cfg(feature = "jit-abi")]
         self.poll_jit_backend();
         let mut ctx_ptr = mem::MaybeUninit::<*mut qjs::JSContext>::uninit();
-        let result = unsafe { qjs::JS_ExecutePendingJob(self.rt.as_ptr(), ctx_ptr.as_mut_ptr()) };
+        let result = unsafe { enter::JS_ExecutePendingJob(self.rt.as_ptr(), ctx_ptr.as_mut_ptr()) };
         #[cfg(feature = "jit-abi")]
         self.poll_jit_backend();
         if result == 0 {

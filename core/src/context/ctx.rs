@@ -22,7 +22,7 @@ use crate::{function::OnceFn, AsyncContext, Exception};
 use crate::{
     markers::Invariant,
     qjs,
-    runtime::{opaque::Opaque, UserDataError, UserDataGuard},
+    runtime::{enter, opaque::Opaque, UserDataError, UserDataGuard},
     Atom, Error, FromJs, Function, IntoJs, JsLifetime, Object, Promise, Result, String, Value,
 };
 
@@ -147,10 +147,7 @@ impl<'js> Ctx<'js> {
         let len = src.len();
         let src = CString::new(src)?;
 
-        #[cfg(feature = "parallel")]
-        qjs::JS_UpdateStackTop(qjs::JS_GetRuntime(self.ctx.as_ptr()));
-
-        let val = qjs::JS_Eval(
+        let val = enter::JS_Eval(
             self.ctx.as_ptr(),
             src.as_ptr(),
             len as _,
@@ -423,7 +420,7 @@ impl<'js> Ctx<'js> {
     pub fn execute_pending_job(&self) -> bool {
         let mut ptr = MaybeUninit::<*mut qjs::JSContext>::uninit();
         let rt = unsafe { qjs::JS_GetRuntime(self.ctx.as_ptr()) };
-        let res = unsafe { qjs::JS_ExecutePendingJob(rt, ptr.as_mut_ptr()) };
+        let res = unsafe { enter::JS_ExecutePendingJob(rt, ptr.as_mut_ptr()) };
         if res < 0 {
             // A negative result means the job threw, and `JS_ExecutePendingJob`
             // leaves the exception pending on the context it ran in (`*ptr`,

@@ -68,7 +68,7 @@ chrono = ["dep:chrono"]
 bindgen = ["rquickjs-sys/bindgen"]
 
 # Enable support of parallel execution
-parallel = ["std", "tokio/rt-multi-thread"]
+parallel = ["std", "tokio/rt-multi-thread", "rquickjs-sys/host-calls"]
 
 # Enable user-defined module loader support
 loader = ["relative-path"]

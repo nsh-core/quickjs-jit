@@ -1,0 +1,167 @@
+diff --git a/quickjs.c b/quickjs.c
+index 028c0bc..ffbc7ef 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -403,6 +403,11 @@ struct JSRuntime {
+     bool in_build_stack_trace;
+     /* true if inside JS_FreeRuntime */
+     bool in_free;
++#ifdef CONFIG_HOST_CALLS
++    /* true during the outermost of the JS_Host* calls. It fills the padding
++       after the other flags, so no field moves. */
++    bool in_host_call;
++#endif
+ 
+     struct JSStackFrame *current_stack_frame;
+ 
+@@ -26269,7 +26274,13 @@ static JSValue js_create_from_ctor(JSContext *ctx, JSValueConst ctor,
+ }
+ 
+ /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
++#ifdef CONFIG_HOST_CALLS
++/* JS_HostCallConstructor has a copy of its own. The other callers go through
++   JS_CallConstructorInternal, so JS_CallInternal does not grow. */
++static gc_force_inline JSValue js_call_constructor(JSContext *ctx,
++#else
+ static JSValue JS_CallConstructorInternal(JSContext *ctx,
++#endif
+                                           JSValueConst func_obj,
+                                           JSValueConst new_target,
+                                           int argc, JSValueConst *argv,
+@@ -26318,6 +26329,17 @@ static JSValue JS_CallConstructorInternal(JSContext *ctx,
+     }
+ }
+ 
++#ifdef CONFIG_HOST_CALLS
++static JSValue JS_CallConstructorInternal(JSContext *ctx,
++                                          JSValueConst func_obj,
++                                          JSValueConst new_target,
++                                          int argc, JSValueConst *argv,
++                                          int flags)
++{
++    return js_call_constructor(ctx, func_obj, new_target, argc, argv, flags);
++}
++#endif
++
+ JSValue JS_CallConstructor2(JSContext *ctx, JSValueConst func_obj,
+                             JSValueConst new_target,
+                             int argc, JSValueConst *argv)
+@@ -43857,6 +43879,91 @@ JSValue JS_Eval2(JSContext *ctx, const char *input, size_t input_len, JSEvalOpti
+     return JS_EvalThis2(ctx, ctx->global_obj, input, input_len, options);
+ }
+ 
++#ifdef CONFIG_HOST_CALLS
++/* Returns true if the caller is the outermost call, which has to clear the flag
++   when it ends. The functions below have one way out: exceptions are values,
++   and the callbacks of a host must not unwind through C. */
++static inline bool begin_host_call(JSRuntime *rt)
++{
++    if (rt->in_host_call)
++        return false;
++    rt->in_host_call = true;
++    rt->stack_top = js_get_stack_pointer();
++    update_stack_limit(rt);
++    return true;
++}
++
++JSValue JS_HostCall(JSContext *ctx, JSValueConst func_obj,
++                    JSValueConst this_obj, int argc, JSValueConst *argv)
++{
++    JSRuntime *rt = ctx->rt;
++    JSValue ret;
++
++    if (!begin_host_call(rt))
++        return JS_Call(ctx, func_obj, this_obj, argc, argv);
++    ret = JS_Call(ctx, func_obj, this_obj, argc, argv);
++    rt->in_host_call = false;
++    return ret;
++}
++
++JSValue JS_HostCallConstructor(JSContext *ctx, JSValueConst func_obj,
++                               JSValueConst new_target,
++                               int argc, JSValueConst *argv)
++{
++    JSRuntime *rt = ctx->rt;
++    bool outermost = begin_host_call(rt);
++    JSValue ret;
++
++    /* called in one place, as it is inlined */
++    ret = js_call_constructor(ctx, func_obj, new_target, argc, argv,
++                              JS_CALL_FLAG_COPY_ARGV);
++    if (outermost)
++        rt->in_host_call = false;
++    return ret;
++}
++
++JSValue JS_HostEval(JSContext *ctx, const char *input, size_t input_len,
++                    const char *filename, int eval_flags)
++{
++    JSRuntime *rt = ctx->rt;
++    JSValue ret;
++
++    if (!begin_host_call(rt))
++        return JS_Eval(ctx, input, input_len, filename, eval_flags);
++    ret = JS_Eval(ctx, input, input_len, filename, eval_flags);
++    rt->in_host_call = false;
++    return ret;
++}
++
++JSValue JS_HostEvalFunction(JSContext *ctx, JSValue fun_obj)
++{
++    JSRuntime *rt = ctx->rt;
++    JSValue ret;
++
++    if (!begin_host_call(rt))
++        return JS_EvalFunction(ctx, fun_obj);
++    ret = JS_EvalFunction(ctx, fun_obj);
++    rt->in_host_call = false;
++    return ret;
++}
++
++int JS_HostExecutePendingJob(JSRuntime *rt, JSContext **pctx)
++{
++    int ret;
++
++    /* hosts ask for the next job until there is none */
++    if (list_empty(&rt->job_list)) {
++        *pctx = NULL;
++        return 0;
++    }
++    if (!begin_host_call(rt))
++        return JS_ExecutePendingJob(rt, pctx);
++    ret = JS_ExecutePendingJob(rt, pctx);
++    rt->in_host_call = false;
++    return ret;
++}
++#endif /* CONFIG_HOST_CALLS */
++
+ int JS_ResolveModule(JSContext *ctx, JSValueConst obj)
+ {
+     if (JS_VALUE_GET_TAG(obj) == JS_TAG_MODULE) {
+diff --git a/quickjs.h b/quickjs.h
+index 1324066..5d1df73 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -522,6 +522,22 @@ JS_EXTERN void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
+ /* should be called when changing thread to update the stack top value
+    used to check stack overflow. */
+ JS_EXTERN void JS_UpdateStackTop(JSRuntime *rt);
++/* The functions without "Host" in their name, for a host that may have moved
++   the runtime to another thread since its last call. The outermost of these
++   calls updates the stack top. One nested in it leaves the stack top, so the
++   limit of JS_SetMaxStackSize holds across all of them. JS_HostCallConstructor
++   is JS_CallConstructor2. Only defined with CONFIG_HOST_CALLS. */
++JS_EXTERN JSValue JS_HostCall(JSContext *ctx, JSValueConst func_obj,
++                              JSValueConst this_obj, int argc,
++                              JSValueConst *argv);
++JS_EXTERN JSValue JS_HostCallConstructor(JSContext *ctx, JSValueConst func_obj,
++                                         JSValueConst new_target,
++                                         int argc, JSValueConst *argv);
++JS_EXTERN JSValue JS_HostEval(JSContext *ctx, const char *input,
++                              size_t input_len, const char *filename,
++                              int eval_flags);
++JS_EXTERN JSValue JS_HostEvalFunction(JSContext *ctx, JSValue fun_obj);
++JS_EXTERN int JS_HostExecutePendingJob(JSRuntime *rt, JSContext **pctx);
+ JS_EXTERN JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);
+ JS_EXTERN void JS_FreeRuntime(JSRuntime *rt);
+ JS_EXTERN void *JS_GetRuntimeOpaque(JSRuntime *rt);

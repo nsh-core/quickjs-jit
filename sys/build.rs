@@ -505,6 +505,7 @@ fn main() {
         "disable-assertions",
         "young-gc",
         "young-gc-stress",
+        "host-calls",
         "jit-abi",
     ];
 
@@ -562,6 +563,8 @@ fn main() {
         defines.push(("JS_GC_YOUNG_MAX".into(), Some("1")));
     }
 
+    #[cfg(feature = "host-calls")]
+    defines.push(("CONFIG_HOST_CALLS".into(), Some("1")));
     #[cfg(feature = "jit-abi")]
     defines.push(("CONFIG_JIT_ABI".into(), Some("1")));
     #[cfg(feature = "jit-test-support")]
