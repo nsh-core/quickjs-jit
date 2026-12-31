@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index c662359..51dff95 100644
+index 92ef1dc..abacd0b 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -44015,6 +44015,45 @@ typedef enum BCTagEnum {
@@ -766,7 +766,7 @@ index c662359..51dff95 100644
      *psize = 0;
      if (psab_tab) {
          psab_tab->tab = NULL;
-@@ -60302,57 +60679,71 @@ static JSValue js_map_read(BCReaderState *s, int magic)
+@@ -60370,57 +60747,71 @@ static JSValue js_map_read(BCReaderState *s, int magic)
      return JS_EXCEPTION;
  }
  
@@ -879,7 +879,7 @@ index c662359..51dff95 100644
  }
  
  static JSValue JS_ReadMap(BCReaderState *s)
-@@ -60365,14 +60756,14 @@ static JSValue JS_ReadSet(BCReaderState *s)
+@@ -60433,14 +60824,14 @@ static JSValue JS_ReadSet(BCReaderState *s)
      return js_map_read(s, MAGIC_SET);
  }
  
