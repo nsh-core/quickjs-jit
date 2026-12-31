@@ -1,5 +1,13 @@
 # quickjs-jit
 
+> [!IMPORTANT]
+> **quickjs-jit only accepts security fixes.** New features, performance work and other changes are no longer
+> accepted.
+>
+> To replace QuickJS, use [nshs](https://github.com/longbridge/nshs), the TypeScript runtime made for
+> [NSH](https://nsh.dev). It is not a drop-in replacement: it runs TypeScript only and has its own Rust API. See
+> [what it does not do](https://github.com/longbridge/nshs#what-it-does-not-do) before you move.
+
 This is Longbridge's JIT-enabled distribution of `rquickjs`. The published
 package is named `quickjs-jit`, while its Rust library name remains `rquickjs`
 for source compatibility:
@@ -1162,8 +1170,9 @@ The community has also built various utilities which might be relevant to you:
 
 ## Development status
 
+Only security fixes are accepted. For new work, use [nshs](https://github.com/longbridge/nshs).
+
 This bindings is feature complete, mostly stable and ready to use.
-The error handling is only thing which may change in the future.
 Some experimental features like `parallel` may not works as expected. Use it for your own risk.
 
 ## Supported platforms
