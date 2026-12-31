@@ -1,5 +1,5 @@
 use quickjs_jit_stdlib as stdlib;
-use rquickjs::{CatchResultExt, Context, Module, Runtime};
+use rquickjs::{CatchResultExt, Context, Ctx, Function, Module, Runtime};
 
 fn evaluate(source: &str) {
     let runtime = Runtime::new().unwrap();
@@ -217,6 +217,242 @@ async fn pbkdf2_work_is_capped() {
                     try { await derive(iterations, length); } catch { failed = true; }
                     if (!failed) throw Error(`PBKDF2 ${iterations} x ${length} bits was not capped`);
                 }
+            "#,
+            )
+            .unwrap()
+            .into_future::<()>()
+            .await
+            .catch(&ctx)
+            .unwrap();
+        })
+        .await;
+}
+
+/// A write touches the bytes it writes: listing the buffer's own properties, one per
+/// byte, would need far more than the memory left here, and time in proportion.
+#[test]
+fn writes_do_not_depend_on_the_buffer_size() {
+    let runtime = Runtime::new().unwrap();
+    runtime.set_memory_limit(64 << 20);
+    runtime.set_loader(stdlib::resolver(), stdlib::loader());
+    let context = Context::full(&runtime).unwrap();
+    context.with(|ctx| {
+        stdlib::init(&ctx).unwrap();
+        Module::evaluate(
+            ctx.clone(),
+            "large",
+            r#"
+            const buffer = Buffer.alloc(16 << 20);
+            const failed = [];
+            const same = (what, run, expected) => {
+                let got;
+                try { got = run(); } catch (error) { got = error; }
+                if (got !== expected) failed.push(`${what}: ${got}, not ${expected}`);
+            };
+            const names = Object.getOwnPropertyNames(Buffer.prototype).filter((name) => /^write./.test(name));
+            if (names.length < 20) throw Error(`only ${names}`);
+            for (const name of names) {
+                if (name.startsWith('writeBigU')) continue;
+                const width = name.includes('Big') || name.includes('Double') ? 8
+                    : name.includes('Float') ? 4 : parseInt(name.match(/\d+/)[0]) / 8;
+                same(name, () => buffer[name](name.includes('Big') ? 1n : 1.5, 16), 16 + width);
+            }
+            same('write', () => buffer.write('abc'), 3);
+            same('write hex', () => buffer.write('616263', buffer.length - 2, 'hex'), 2);
+            same('copy', () => buffer.copy(new Uint8Array(4)), 4);
+            if (failed.length) throw Error(failed.join('\n'));
+        "#,
+        )
+        .unwrap()
+        .finish::<()>()
+        .catch(&ctx)
+        .unwrap();
+    });
+}
+
+/// Properties a script adds to a buffer are not bytes of it.
+#[test]
+fn writes_end_at_the_last_byte() {
+    evaluate(
+        r#"
+        const thrown = (f) => { try { return `returned ${f()}`; } catch (e) { return String(e.name); } };
+        const same = (what, got, expected) => {
+            if (got !== expected) throw Error(`${what}: ${got}, not ${expected}`);
+        };
+        const named = (bytes) => Object.assign(bytes, { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 });
+
+        const buffer = named(Buffer.alloc(4));
+        for (const [name, value] of [['UInt8', 1], ['UInt16LE', 1], ['Int32BE', 1], ['FloatLE', 1.5], ['DoubleBE', 1.5], ['BigInt64LE', 1n]]) {
+            for (const offset of [4, 5, 2 ** 53, 2 ** 64]) {
+                same(`write${name} at ${offset}`, thrown(() => buffer[`write${name}`](value, offset)), 'RangeError');
+            }
+        }
+        same('writeUInt16LE across the end', thrown(() => buffer.writeUInt16LE(1, 3)), 'RangeError');
+        same('write past the end', thrown(() => buffer.write('ab', 5)), 'RangeError');
+        same('write at the end', buffer.write('ab', 4), 0);
+        same('write across the end', buffer.write('abc', 2), 2);
+        same('writeUInt8', buffer.writeUInt8(1, 3), 4);
+        same('bytes', buffer.toString('hex'), '00006101');
+
+        // A view ends where it ends, not where its ArrayBuffer does.
+        const view = Buffer.from(new ArrayBuffer(8), 2, 4);
+        same('view', view.writeUInt32BE(0x01020304), 4);
+        same('past the view', thrown(() => view.writeUInt32BE(1, 1)), 'RangeError');
+        same('around the view', Buffer.from(view.buffer).toString('hex'), '0000010203040000');
+
+        const detached = Object.defineProperty(Buffer.alloc(4), 'length', { value: 'none' });
+        detached.buffer.transfer();
+        for (const f of [() => detached.writeUInt8(1), () => detached.writeUInt8(1, 4), () => detached.write('a')]) {
+            same('detached', thrown(f), 'TypeError');
+        }
+        for (const bytes of [new Uint16Array(new ArrayBuffer(8), 2, 2), new Uint8ClampedArray(new ArrayBuffer(8), 2, 4)]) {
+            same('another array', Buffer.prototype.writeUInt32BE.call(bytes, 0x01020304), 4);
+            same('past another array', thrown(() => Buffer.prototype.writeUInt32BE.call(bytes, 1, 1)), 'RangeError');
+            same('around another array', Buffer.from(bytes.buffer).toString('hex'), '0000010203040000');
+        }
+        const arrayBuffer = new ArrayBuffer(4);
+        same('an ArrayBuffer', Buffer.prototype.writeUInt16BE.call(arrayBuffer, 0x0102, 2), 4);
+        same('text', Buffer.prototype.write.call(arrayBuffer, 'ab', 1), 2);
+        same('its bytes', new Uint8Array(arrayBuffer).join(), '0,97,98,2');
+        for (const object of [{}, new DataView(arrayBuffer)]) {
+            same('no bytes', thrown(() => Buffer.prototype.writeUInt8.call(object, 1)), 'RangeError');
+        }
+        same('a number to no bytes', Buffer.prototype.writeUInt8.call([1, 2], 1), 0);
+        same('a number past no bytes', thrown(() => Buffer.prototype.writeUInt8.call([1, 2], 1, 2)), 'RangeError');
+        same('text to no bytes', Buffer.prototype.write.call({}, 'ab'), 0);
+        same('text past no bytes', thrown(() => Buffer.prototype.write.call({}, 'ab', 1)), 'RangeError');
+    "#,
+    );
+}
+
+/// QuickJS keeps whole numbers as integers: they are numbers all the same.
+#[test]
+fn float_writes_take_whole_numbers() {
+    evaluate(
+        r#"
+        const same = (what, got, expected) => {
+            if (got !== expected) throw Error(`${what}: ${got}, not ${expected}`);
+        };
+        const buffer = Buffer.alloc(8);
+        for (const value of [1, 0, -2, 2 ** 24, -(2 ** 31), 1.5, -0, Infinity]) {
+            for (const [name, width] of [['FloatLE', 4], ['FloatBE', 4], ['DoubleLE', 8], ['DoubleBE', 8]]) {
+                same(`write${name}(${value})`, buffer[`write${name}`](value), width);
+                if (!Object.is(buffer[`read${name}`](0), value)) throw Error(`${name} ${value}: ${buffer[`read${name}`](0)}`);
+            }
+        }
+        buffer.writeDoubleBE(1);
+        same('DoubleBE', buffer.toString('hex'), '3ff0000000000000');
+        buffer.writeFloatLE(2);
+        same('FloatLE', buffer.toString('hex', 0, 4), '00000040');
+        for (const value of ['1', 1n, null, undefined]) {
+            let name;
+            try { buffer.writeDoubleBE(value); } catch (error) { name = error.name; }
+            same(`writeDoubleBE(${typeof value})`, name, 'TypeError');
+        }
+    "#,
+    );
+}
+
+/// WebCrypto's errors have their DOMException name whether the host has LLRT's
+/// `DOMException`, one of its own, or none.
+#[tokio::test]
+async fn crypto_errors_have_their_names() {
+    for host in ["none", "its own", "LLRT's", "not a constructor"] {
+        let runtime = rquickjs::AsyncRuntime::new().unwrap();
+        runtime
+            .set_loader(stdlib::resolver(), stdlib::loader())
+            .await;
+        let context = rquickjs::AsyncContext::full(&runtime).await.unwrap();
+        context
+            .async_with(async |ctx| {
+                stdlib::init(&ctx).unwrap();
+                ctx.globals().set("host", host).unwrap();
+                if host == "LLRT's" {
+                    stdlib::exceptions::init(&ctx).unwrap();
+                }
+                // After the modules' initialization, as a host may define its globals lazily.
+                ctx.eval::<(), _>(
+                    r#"
+                    if (host === 'its own') globalThis.DOMException = class DOMException extends Error {
+                        #name;
+                        constructor(message, name) { super(message); this.#name = name; }
+                        get name() { return this.#name; }
+                    };
+                    if (host === 'not a constructor') globalThis.DOMException = () => {};
+                "#,
+                )
+                .unwrap();
+                Module::evaluate(
+                    ctx.clone(),
+                    "errors",
+                    r#"
+                    const same = (what, got, expected) => {
+                        if (got !== expected) throw Error(`${host}: ${what}: ${got}, not ${expected}`);
+                    };
+                    const jwk = (alg) => crypto.subtle.importKey('jwk',
+                        { kty: 'oct', k: 'AAAAAAAAAAAAAAAAAAAAAA', alg }, { name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);
+                    const error = await jwk('HS512').then(() => 'imported', (error) => error);
+                    same('name', error.name, 'DataError');
+                    if (/Userdata|Primordials/.test(error.message) || !error.message) throw Error(error.message);
+                    same('text', String(error), `DataError: ${error.message}`);
+                    same('an Error', error instanceof Error, true);
+                    same('stack', typeof error.stack, 'string');
+                    for (const alg of ['', 'A128GCM', 'RS256']) {
+                        same(`alg ${alg}`, await jwk(alg).then(() => 'imported', (error) => error.name), 'DataError');
+                    }
+                    same('AES', await crypto.subtle.importKey('jwk', { kty: 'oct', k: 'AAAAAAAAAAAAAAAAAAAAAA', alg: 'A256GCM' },
+                        { name: 'AES-CBC' }, true, ['encrypt']).then(() => 'imported', (error) => error.name), 'DataError');
+                    for (const alg of ['RS512', 'PS256']) {
+                        same(`RSA ${alg}`, await crypto.subtle.importKey('jwk', { kty: 'RSA', n: 'AQAB', e: 'AQAB', alg },
+                            { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, true, ['verify']).then(() => 'imported', (error) => error.name), 'DataError');
+                    }
+                    const { publicKey } = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
+                    const spki = await crypto.subtle.exportKey('spki', publicKey);
+                    same('a key of another algorithm', await crypto.subtle.importKey('spki', spki, { name: 'Ed25519' }, true, ['verify'])
+                        .then(() => 'imported', (error) => error.name), 'DataError');
+                    if (host === 'its own' || host === "LLRT's") same('class', error instanceof DOMException, true);
+                    same('keys', Object.keys(error).join(), '');
+
+                    let quota;
+                    try { crypto.getRandomValues(new Uint8Array(65537)); } catch (error) { quota = error; }
+                    same('quota', quota?.name, 'QuotaExceededError');
+                "#,
+                )
+                .unwrap()
+                .into_future::<()>()
+                .await
+                .catch(&ctx)
+                .unwrap();
+            })
+            .await;
+    }
+}
+
+/// An error may replace another, such as that of a missing JWK field: the host's
+/// `DOMException` is called with none pending.
+#[tokio::test]
+async fn host_dom_exceptions_are_made_with_no_exception_pending() {
+    let runtime = rquickjs::AsyncRuntime::new().unwrap();
+    runtime
+        .set_loader(stdlib::resolver(), stdlib::loader())
+        .await;
+    let context = rquickjs::AsyncContext::full(&runtime).await.unwrap();
+    context
+        .async_with(async |ctx| {
+            stdlib::init(&ctx).unwrap();
+            let pending = Function::new(ctx.clone(), |ctx: Ctx<'_>| ctx.has_exception()).unwrap();
+            ctx.globals().set("pending", pending).unwrap();
+            Module::evaluate(
+                ctx.clone(),
+                "pending",
+                r#"
+                const seen = [];
+                globalThis.DOMException = class extends Error {
+                    constructor(message, name) { seen.push(pending()); super(message); this.name = name; }
+                };
+                const error = await crypto.subtle.importKey('jwk', { kty: 'oct' }, { name: 'AES-GCM' }, true, ['encrypt'])
+                    .then(() => 'imported', (error) => error);
+                if (error.name !== 'DataError' || String(seen) !== 'false') throw Error(`${error}, pending: ${seen}`);
             "#,
             )
             .unwrap()

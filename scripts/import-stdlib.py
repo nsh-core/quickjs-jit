@@ -165,6 +165,120 @@ SOURCE_PATCHES = {
          "        let target_bytes =\n"
          "            resolve_view_bytes(&ctx, array_buffer, target_byte_length, target_byte_offset)?;\n\n"
          "        if target_start"),
+        # Writes find the bytes without the lookups for strings, arrays and each view, which
+        # a write that throws would pay for as well.
+        ("fn write<'js>(\n",
+         "/// The bytes of a typed array or an `ArrayBuffer`, or `None` for any other object. It asks QuickJS\n"
+         "/// for the kind of object first, as looking for the bytes of another kind throws. No JS may run\n"
+         "/// while the bytes are borrowed.\n"
+         "fn writable_bytes<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> Option<Result<&'js mut [u8]>> {\n"
+         "    let value = object.as_raw();\n"
+         "    // SAFETY: both read the class of the value only.\n"
+         "    let raw = if unsafe { rquickjs::qjs::JS_GetTypedArrayType(value) } >= 0 {\n"
+         "        // SAFETY: it is a typed array, and `as_raw` gives the bytes of one of any type.\n"
+         "        unsafe { object.ref_typed_array::<u8>() }.as_raw()\n"
+         "    } else if unsafe { rquickjs::qjs::JS_IsArrayBuffer(value) } {\n"
+         "        // SAFETY: it is an `ArrayBuffer`.\n"
+         "        unsafe { object.ref_array_buffer() }.as_raw()\n"
+         "    } else {\n"
+         "        return None;\n"
+         "    };\n"
+         "    Some(match raw {\n"
+         "        // SAFETY: QuickJS gave the range, which is that of the array.\n"
+         "        Some(mut bytes) => Ok(unsafe { bytes.as_mut() }),\n"
+         "        // QuickJS has thrown: the buffer is detached, or no longer reaches the array.\n"
+         "        None if ctx.has_exception() => Err(rquickjs::Error::Exception),\n"
+         "        None => Err(Exception::throw_type(ctx, ERROR_MSG_ARRAY_BUFFER_DETACHED)),\n"
+         "    })\n"
+         "}\n"
+         "\n"
+         "fn write<'js>(\n"),
+        # A buffer's length is its bytes: `Object::len` lists the object's own properties,
+        # one per byte plus those a script added.
+        ("    let source_end = args_iter.next().unwrap_or_else(|| this.0.len());\n",
+         "    let source_end = args_iter.next();\n"),
+        ("    let source_end = source_end.min(source_bytes.len());\n",
+         "    let source_end = source_end.map_or(source_bytes.len(), |end| end.min(source_bytes.len()));\n"),
+        ("    let (offset, length, encoding) = get_write_parameters(&ctx, &args, this.0.len())?;\n"
+         "\n"
+         "    let target = ObjectBytes::from(&ctx, this.0.as_inner())?;\n"
+         "\n"
+         "    let mut writable_length = 0;\n"
+         "\n"
+         "    if let Some((array_buffer, target_byte_length, target_byte_offset)) =\n"
+         "        target.get_array_buffer()?\n"
+         "    {\n"
+         "        let target_bytes =\n"
+         "            resolve_view_bytes(&ctx, array_buffer, target_byte_length, target_byte_offset)?;\n"
+         "\n"
+         "        let encoder = Encoder::from_str(&encoding).or_throw(&ctx)?;\n"
+         "\n"
+         "        if encoder.as_label() == \"utf-8\" {\n"
+         "            let (source_slice, valid_length) = safe_byte_slice(&string, length.min(string.len()));\n"
+         "            writable_length = valid_length;\n"
+         "            target_bytes[offset..offset + writable_length].copy_from_slice(source_slice);\n"
+         "        } else {\n"
+         "            let decode_bytes = encoder.decode_from_string(string).or_throw(&ctx)?;\n"
+         "            writable_length = length.min(decode_bytes.len());\n"
+         "            target_bytes[offset..offset + writable_length]\n"
+         "                .copy_from_slice(&decode_bytes[..writable_length]);\n"
+         "        };\n"
+         "    }\n"
+         "\n"
+         "    Ok(writable_length)\n"
+         "}\n",
+         "    let Some(target_bytes) = writable_bytes(&ctx, &this.0) else {\n"
+         "        // Nothing is written to another object, or it throws.\n"
+         "        get_write_parameters(&ctx, &args, this.0.len())?;\n"
+         "        ObjectBytes::from(&ctx, this.0.as_inner())?;\n"
+         "        return Ok(0);\n"
+         "    };\n"
+         "    let target_bytes = target_bytes?;\n"
+         "\n"
+         "    let (offset, length, encoding) = get_write_parameters(&ctx, &args, target_bytes.len())?;\n"
+         "    let encoder = Encoder::from_str(&encoding).or_throw(&ctx)?;\n"
+         "\n"
+         "    let decode_bytes;\n"
+         "    let source = if encoder.as_label() == \"utf-8\" {\n"
+         "        safe_byte_slice(&string, length.min(string.len())).0\n"
+         "    } else {\n"
+         "        decode_bytes = encoder.decode_from_string(string).or_throw(&ctx)?;\n"
+         "        &decode_bytes[..length.min(decode_bytes.len())]\n"
+         "    };\n"
+         "    target_bytes[offset..offset + source.len()].copy_from_slice(source);\n"
+         "\n"
+         "    Ok(source.len())\n"
+         "}\n"),
+        ("    if offset >= this.0.len() || offset + byte_count > this.0.len() {\n"
+         "        return Err(Exception::throw_range(\n            ctx,\n"
+         "            \"The specified offset is out of range\",\n        ));\n    }\n\n"
+         "    let target = ObjectBytes::from(ctx, this.0.as_inner())?;\n    let mut writable_length = 0;\n\n"
+         "    if let Some((array_buffer, target_byte_length, target_byte_offset)) =\n"
+         "        target.get_array_buffer()?\n    {\n        let target_bytes =\n"
+         "            resolve_view_bytes(ctx, array_buffer, target_byte_length, target_byte_offset)?;\n\n"
+         "        writable_length = offset + bytes.len();\n"
+         "        target_bytes[offset..writable_length].copy_from_slice(&bytes);\n    }\n\n"
+         "    Ok(writable_length)\n",
+         "    let Some(target_bytes) = writable_bytes(ctx, &this.0) else {\n"
+         "        // Nothing is written to another object, or it throws.\n"
+         "        if offset.saturating_add(byte_count) > this.0.len() {\n"
+         "            return Err(Exception::throw_range(\n"
+         "                ctx,\n"
+         "                \"The specified offset is out of range\",\n"
+         "            ));\n"
+         "        }\n"
+         "        ObjectBytes::from(ctx, this.0.as_inner())?;\n"
+         "        return Ok(0);\n"
+         "    };\n"
+         "    let target_bytes = target_bytes?;\n\n"
+         "    let end = offset.saturating_add(byte_count);\n"
+         "    let Some(target_bytes) = target_bytes.get_mut(offset..end) else {\n"
+         "        return Err(Exception::throw_range(\n            ctx,\n"
+         "            \"The specified offset is out of range\",\n        ));\n    };\n"
+         "    target_bytes.copy_from_slice(&bytes);\n\n    Ok(end)\n"),
+        # `Buffer.writeFloat*` and `writeDouble*`: QuickJS keeps whole numbers as integers.
+        ("            let Some(float_val) = value.as_float() else {\n",
+         "            let Some(float_val) = value.as_number() else {\n", 2),
         # `Buffer.read*`: the offset plus the width may wrap.
         ("    let end = start + (kind.bits() / 8) as usize;\n    if end > target_bytes.len() {\n"
          "        return Err(Exception::throw_range(\n            ctx,\n"
@@ -206,6 +320,17 @@ SOURCE_PATCHES = {
     ] for name, after in (("brotli", ""), ("zlib", "\n"), ("zstd", "\n"))},
     # A JWK's `alg` may be shorter than the name it is compared with, or not ASCII.
     "modules/llrt_crypto/src/subtle/key_algorithm.rs": [
+        # Importing a key made for another algorithm or hash is a DataError (LLRT throws a
+        # TypeMismatchError).
+        ("use super::{algorithm_mismatch_error, util::DataError};\n", "use super::util::DataError;\n"),
+        ("pub fn hash_mismatch_error<T>(ctx: &Ctx<'_>, hash: &HashAlgorithm) -> Result<T> {\n"
+         "    Err(DOMException::type_mismatch_error(\n",
+         "fn algorithm_mismatch_error<T>(ctx: &Ctx<'_>, expected_algorithm: &str) -> Result<T> {\n"
+         "    Err(DOMException::data_error(\n        ctx,\n"
+         "        [\"Key algorithm must be \", expected_algorithm].concat(),\n    ))\n}\n\n"
+         "#[cfg(feature = \"_subtle-full\")]\n"
+         "pub fn hash_mismatch_error<T>(ctx: &Ctx<'_>, hash: &HashAlgorithm) -> Result<T> {\n"
+         "    Err(DOMException::data_error(\n"),
         ("            let prefix = &alg[..1];\n\n            match (prefix, _hash) {\n",
          "            match (alg.get(..1).unwrap_or_default(), _hash) {\n"),
         ("                    if &alg[2..] != hash.as_numeric_str() {\n",
@@ -233,9 +358,30 @@ SOURCE_PATCHES = {
          "/// The most PBKDF2 work (iterations times output hash blocks) one call may do.\n"
          "pub const PBKDF2_MAX_WORK: u64 = 10_000_000;\n\nfn truncate_derived_bits("),
     ],
-    # A host without LLRT's DOMException global (one with its own, or none) gets the
-    # creation error thrown instead of a panic across the JS boundary.
+    # A host without LLRT's DOMException (one with its own, or none) gets its own, or an
+    # Error with the same name; and a failed creation throws its error instead of a panic
+    # across the JS boundary.
     "modules/llrt_exceptions/src/lib.rs": [
+        ("        let primordials = ExceptionPrimordials::get(ctx)?;\n        let ctor = match name {\n",
+         "        let Some(primordials) = ctx.userdata::<ExceptionPrimordials>() else {\n"
+         "            return Self::create_for_host(ctx, name.as_str(), message.into());\n        };\n"
+         "        let ctor = match name {\n"),
+        ("    fn throw_value(ctx: &Ctx<'js>, value: Value<'js>) -> Error {\n",
+         "    /// The error where the host has not called `init`: its own `DOMException`, or else an\n"
+         "    /// `Error` of that name.\n"
+         "    fn create_for_host(ctx: &Ctx<'js>, name: &str, message: String) -> Result<Value<'js>> {\n"
+         "        // The error may replace one pending, which must not be while the host's JS runs.\n"
+         "        ctx.catch();\n"
+         "        // Read here and not in advance: a host may define its globals later, or lazily.\n"
+         "        let global: Value = ctx.globals().get(Self::NAME)?;\n"
+         "        if let Some(constructor) = global.as_constructor() {\n"
+         "            return constructor.construct((message, name));\n        }\n"
+         "        BasePrimordials::init(ctx)?;\n"
+         "        let error: Object = BasePrimordials::get(ctx)?\n"
+         "            .constructor_error\n            .construct((message,))?;\n"
+         "        error.prop(PredefinedAtom::Name, Property::from(name).writable().configurable())?;\n"
+         "        Ok(error.into_value())\n    }\n\n"
+         "    fn throw_value(ctx: &Ctx<'js>, value: Value<'js>) -> Error {\n"),
         ('        let value = Self::create(ctx, name, message).expect("failed to create DOMException");\n'
          '        Self::throw_value(ctx, value)\n',
          '        match Self::create(ctx, name, message) {\n'

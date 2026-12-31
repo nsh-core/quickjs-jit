@@ -38,7 +38,7 @@ use crate::crypto::{
 };
 
 #[cfg(feature = "crypto")]
-use super::{algorithm_mismatch_error, util::DataError};
+use super::util::DataError;
 use super::{
     algorithm_not_supported_error,
     crypto_key::KeyKind,
@@ -2264,8 +2264,16 @@ fn create_hash_object<'js>(ctx: &Ctx<'js>, hash: &HashAlgorithm) -> Result<Objec
 }
 
 #[cfg(feature = "crypto")]
+fn algorithm_mismatch_error<T>(ctx: &Ctx<'_>, expected_algorithm: &str) -> Result<T> {
+    Err(DOMException::data_error(
+        ctx,
+        ["Key algorithm must be ", expected_algorithm].concat(),
+    ))
+}
+
+#[cfg(feature = "crypto")]
 pub fn hash_mismatch_error<T>(ctx: &Ctx<'_>, hash: &HashAlgorithm) -> Result<T> {
-    Err(DOMException::type_mismatch_error(
+    Err(DOMException::data_error(
         ctx,
         ["Algorithm hash expected to be ", hash.as_str()].concat(),
     ))
