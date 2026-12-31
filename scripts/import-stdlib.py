@@ -165,6 +165,129 @@ SOURCE_PATCHES = {
          "        let target_bytes =\n"
          "            resolve_view_bytes(&ctx, array_buffer, target_byte_length, target_byte_offset)?;\n\n"
          "        if target_start"),
+        # Writes find the bytes without the lookups for strings, arrays and each view, which
+        # a write that throws would pay for as well.
+        ("fn write<'js>(\n",
+         "/// The bytes of a typed array or an `ArrayBuffer`, or `None` for any other object. It asks QuickJS\n"
+         "/// for the kind of object first, as looking for the bytes of another kind throws. No JS may run\n"
+         "/// while the bytes are borrowed.\n"
+         "fn writable_bytes<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> Option<Result<&'js mut [u8]>> {\n"
+         "    let value = object.as_raw();\n"
+         "    // SAFETY: both read the class of the value only.\n"
+         "    let raw = if unsafe { rquickjs::qjs::JS_GetTypedArrayType(value) } >= 0 {\n"
+         "        // SAFETY: it is a typed array, and `as_raw` gives the bytes of one of any type.\n"
+         "        unsafe { object.ref_typed_array::<u8>() }.as_raw()\n"
+         "    } else if unsafe { rquickjs::qjs::JS_IsArrayBuffer(value) } {\n"
+         "        // SAFETY: it is an `ArrayBuffer`.\n"
+         "        unsafe { object.ref_array_buffer() }.as_raw()\n"
+         "    } else {\n"
+         "        return None;\n"
+         "    };\n"
+         "    Some(match raw {\n"
+         "        // SAFETY: QuickJS gave the range, which is that of the array.\n"
+         "        Some(mut bytes) => Ok(unsafe { bytes.as_mut() }),\n"
+         "        // QuickJS has thrown: the buffer is detached, or no longer reaches the array.\n"
+         "        None if ctx.has_exception() => Err(rquickjs::Error::Exception),\n"
+         "        None => Err(Exception::throw_type(ctx, ERROR_MSG_ARRAY_BUFFER_DETACHED)),\n"
+         "    })\n"
+         "}\n"
+         "\n"
+         "fn write<'js>(\n"),
+        # A buffer's length is its bytes: `Object::len` lists the object's own properties,
+        # one per byte plus those a script added.
+        ("    let source_end = args_iter.next().unwrap_or_else(|| this.0.len());\n",
+         "    let source_end = args_iter.next();\n"),
+        ("    let source_end = source_end.min(source_bytes.len());\n",
+         "    let source_end = source_end.map_or(source_bytes.len(), |end| end.min(source_bytes.len()));\n"),
+        ("    let (offset, length, encoding) = get_write_parameters(&ctx, &args, this.0.len())?;\n"
+         "\n"
+         "    let target = ObjectBytes::from(&ctx, this.0.as_inner())?;\n"
+         "\n"
+         "    let mut writable_length = 0;\n"
+         "\n"
+         "    if let Some((array_buffer, target_byte_length, target_byte_offset)) =\n"
+         "        target.get_array_buffer()?\n"
+         "    {\n"
+         "        let target_bytes =\n"
+         "            resolve_view_bytes(&ctx, array_buffer, target_byte_length, target_byte_offset)?;\n"
+         "\n"
+         "        let encoder = Encoder::from_str(&encoding).or_throw(&ctx)?;\n"
+         "\n"
+         "        if encoder.as_label() == \"utf-8\" {\n"
+         "            let (source_slice, valid_length) = safe_byte_slice(&string, length.min(string.len()));\n"
+         "            writable_length = valid_length;\n"
+         "            target_bytes[offset..offset + writable_length].copy_from_slice(source_slice);\n"
+         "        } else {\n"
+         "            let decode_bytes = encoder.decode_from_string(string).or_throw(&ctx)?;\n"
+         "            writable_length = length.min(decode_bytes.len());\n"
+         "            target_bytes[offset..offset + writable_length]\n"
+         "                .copy_from_slice(&decode_bytes[..writable_length]);\n"
+         "        };\n"
+         "    }\n"
+         "\n"
+         "    Ok(writable_length)\n"
+         "}\n",
+         "    let Some(target_bytes) = writable_bytes(&ctx, &this.0) else {\n"
+         "        // Nothing is written to another object, or it throws.\n"
+         "        get_write_parameters(&ctx, &args, this.0.len())?;\n"
+         "        ObjectBytes::from(&ctx, this.0.as_inner())?;\n"
+         "        return Ok(0);\n"
+         "    };\n"
+         "    let target_bytes = target_bytes?;\n"
+         "\n"
+         "    let (offset, length, encoding) = get_write_parameters(&ctx, &args, target_bytes.len())?;\n"
+         "    let encoder = Encoder::from_str(&encoding).or_throw(&ctx)?;\n"
+         "\n"
+         "    let decode_bytes;\n"
+         "    let source = if encoder.as_label() == \"utf-8\" {\n"
+         "        safe_byte_slice(&string, length.min(string.len())).0\n"
+         "    } else {\n"
+         "        decode_bytes = encoder.decode_from_string(string).or_throw(&ctx)?;\n"
+         "        &decode_bytes[..length.min(decode_bytes.len())]\n"
+         "    };\n"
+         "    target_bytes[offset..offset + source.len()].copy_from_slice(source);\n"
+         "\n"
+         "    Ok(source.len())\n"
+         "}\n"),
+        ("    if offset >= this.0.len() || offset + byte_count > this.0.len() {\n"
+         "        return Err(Exception::throw_range(\n            ctx,\n"
+         "            \"The specified offset is out of range\",\n        ));\n    }\n\n"
+         "    let target = ObjectBytes::from(ctx, this.0.as_inner())?;\n    let mut writable_length = 0;\n\n"
+         "    if let Some((array_buffer, target_byte_length, target_byte_offset)) =\n"
+         "        target.get_array_buffer()?\n    {\n        let target_bytes =\n"
+         "            resolve_view_bytes(ctx, array_buffer, target_byte_length, target_byte_offset)?;\n\n"
+         "        writable_length = offset + bytes.len();\n"
+         "        target_bytes[offset..writable_length].copy_from_slice(&bytes);\n    }\n\n"
+         "    Ok(writable_length)\n",
+         "    let Some(target_bytes) = writable_bytes(ctx, &this.0) else {\n"
+         "        // Nothing is written to another object, or it throws.\n"
+         "        if offset.saturating_add(byte_count) > this.0.len() {\n"
+         "            return Err(Exception::throw_range(\n"
+         "                ctx,\n"
+         "                \"The specified offset is out of range\",\n"
+         "            ));\n"
+         "        }\n"
+         "        ObjectBytes::from(ctx, this.0.as_inner())?;\n"
+         "        return Ok(0);\n"
+         "    };\n"
+         "    let target_bytes = target_bytes?;\n\n"
+         "    let end = offset.saturating_add(byte_count);\n"
+         "    let Some(target_bytes) = target_bytes.get_mut(offset..end) else {\n"
+         "        return Err(Exception::throw_range(\n            ctx,\n"
+         "            \"The specified offset is out of range\",\n        ));\n    };\n"
+         "    target_bytes.copy_from_slice(&bytes);\n\n    Ok(end)\n"),
+        # `buffer.copy`: the target may be the same buffer.
+        ("            target_bytes[target_start..target_start + copyable_length]\n"
+         "                .copy_from_slice(&source_bytes[source_start..source_start + copyable_length]);\n",
+         "            // SAFETY: both ranges are in bounds and no JS runs here. They may overlap, as the\n"
+         "            // target may view the same buffer.\n"
+         "            unsafe {\n                ptr::copy(\n"
+         "                    source_bytes.as_ptr().add(source_start),\n"
+         "                    target_bytes.as_mut_ptr().add(target_start),\n"
+         "                    copyable_length,\n                );\n            }\n"),
+        # `Buffer.writeFloat*` and `writeDouble*`: QuickJS keeps whole numbers as integers.
+        ("            let Some(float_val) = value.as_float() else {\n",
+         "            let Some(float_val) = value.as_number() else {\n", 2),
         # `Buffer.read*`: the offset plus the width may wrap.
         ("    let end = start + (kind.bits() / 8) as usize;\n    if end > target_bytes.len() {\n"
          "        return Err(Exception::throw_range(\n            ctx,\n"
@@ -204,16 +327,157 @@ SOURCE_PATCHES = {
          "    // After the options: a getter of theirs may detach the input.\n"
          "    let src = bytes.as_bytes(&ctx)?;\n"),
     ] for name, after in (("brotli", ""), ("zlib", "\n"), ("zstd", "\n"))},
-    # A JWK's `alg` may be shorter than the name it is compared with, or not ASCII.
     "modules/llrt_crypto/src/subtle/key_algorithm.rs": [
-        ("            let prefix = &alg[..1];\n\n            match (prefix, _hash) {\n",
-         "            match (alg.get(..1).unwrap_or_default(), _hash) {\n"),
-        ("                    if &alg[2..] != hash.as_numeric_str() {\n",
-         "                    if alg.get(2..) != Some(hash.as_numeric_str()) {\n"),
-        ("                    let aes_variant = &alg[4..];\n\n"
-         "                    if !algorithm_name.ends_with(aes_variant) {\n",
-         "                    let aes_variant = alg.get(4..);\n\n"
-         "                    if !aes_variant.is_some_and(|variant| algorithm_name.ends_with(variant)) {\n"),
+        # Importing a key made for another algorithm or hash is a DataError (LLRT throws a
+        # TypeMismatchError).
+        ("use super::{algorithm_mismatch_error, util::DataError};\n", "use super::util::DataError;\n"),
+        ("pub fn hash_mismatch_error<T>(ctx: &Ctx<'_>, hash: &HashAlgorithm) -> Result<T> {\n"
+         "    Err(DOMException::type_mismatch_error(\n",
+         "fn algorithm_mismatch_error<T>(ctx: &Ctx<'_>, expected_algorithm: &str) -> Result<T> {\n"
+         "    Err(DOMException::data_error(\n        ctx,\n"
+         "        [\"Key algorithm must be \", expected_algorithm].concat(),\n    ))\n}\n\n"
+         "#[cfg(feature = \"_subtle-full\")]\n"
+         "pub fn hash_mismatch_error<T>(ctx: &Ctx<'_>, hash: &HashAlgorithm) -> Result<T> {\n"
+         "    Err(DOMException::data_error(\n"),
+        # A symmetric JWK's `alg` is optional, and one that is there has to be the key's own (LLRT
+        # requires it, and takes any that ends like the algorithm's name). An AES key of another
+        # length is a DataError.
+        ("    _hash: Option<&HashAlgorithm>,\n"
+         ") -> Result<usize> {\n"
+         "    *kind = KeyKind::Secret;\n"
+         "\n"
+         "    match format {\n"
+         "        #[cfg(feature = \"_subtle-full\")]\n"
+         "        KeyFormatData::Jwk(object) => {\n"
+         "            validate_jwk_kty(ctx, &object, \"oct\")?;\n"
+         "\n"
+         "            let k: String = get_jwk_required_string(ctx, &object, \"k\")?;\n"
+         "            let alg: String = get_jwk_required_string(ctx, &object, \"alg\")?;\n"
+         "\n"
+         "            let prefix = &alg[..1];\n"
+         "\n"
+         "            match (prefix, _hash) {\n"
+         "                //HMAC - HS256, HS512 etc\n"
+         "                (\"H\", Some(hash)) => {\n"
+         "                    if &alg[2..] != hash.as_numeric_str() {\n"
+         "                        return hash_mismatch_error(ctx, hash);\n"
+         "                    }\n"
+         "                },\n"
+         "                //AES - A256KW, A256GCM, A256CRT, A512CBC etc\n"
+         "                (\"A\", None) => {\n"
+         "                    //extract AES-{suffix}\n"
+         "                    let aes_variant = &alg[4..];\n"
+         "\n"
+         "                    if !algorithm_name.ends_with(aes_variant) {\n"
+         "                        return algorithm_mismatch_error(ctx, algorithm_name);\n"
+         "                    }\n"
+         "                },\n"
+         "                _ => return algorithm_mismatch_error(ctx, algorithm_name),\n"
+         "            }\n"
+         "\n"
+         "            *data = bytes_from_b64_url_safe(k.as_bytes()).or_throw(ctx)?;\n"
+         "            Ok(data.len() * 8)\n"
+         "        },\n"
+         "        KeyFormatData::Raw(object_bytes) | KeyFormatData::RawSecret(object_bytes) => {\n"
+         "            let bytes = object_bytes.into_bytes(ctx)?;\n"
+         "\n"
+         "            *data = bytes;\n"
+         "            Ok(data.len() * 8)\n"
+         "        },\n"
+         "        format => key_format_not_supported_error(ctx, algorithm_name, format.as_str()),\n"
+         "    }\n"
+         "}\n"
+         "\n",
+         "    hash: Option<&HashAlgorithm>,\n"
+         ") -> Result<usize> {\n"
+         "    *kind = KeyKind::Secret;\n"
+         "\n"
+         "    let (bytes, alg): (_, Option<String>) = match format {\n"
+         "        #[cfg(feature = \"_subtle-full\")]\n"
+         "        KeyFormatData::Jwk(object) => {\n"
+         "            validate_jwk_kty(ctx, &object, \"oct\")?;\n"
+         "            let k = get_jwk_required_string(ctx, &object, \"k\")?;\n"
+         "            let alg = get_jwk_optional_string(ctx, &object, \"alg\")?;\n"
+         "            if let (Some(alg), Some(hash)) = (&alg, hash) {\n"
+         "                validate_symmetric_alg(ctx, alg, \"HS\", hash.as_numeric_str())?;\n"
+         "            }\n"
+         "            (\n"
+         "                bytes_from_b64_url_safe(k.as_bytes()).or_throw_data_error(ctx)?,\n"
+         "                alg,\n"
+         "            )\n"
+         "        },\n"
+         "        KeyFormatData::Raw(object_bytes) | KeyFormatData::RawSecret(object_bytes) => {\n"
+         "            (object_bytes.into_bytes(ctx)?, None)\n"
+         "        },\n"
+         "        format => return key_format_not_supported_error(ctx, algorithm_name, format.as_str()),\n"
+         "    };\n"
+         "    let length = bytes.len() * 8;\n"
+         "\n"
+         "    // Without a hash the algorithm is an AES one, whose `alg` has the key's length.\n"
+         "    if hash.is_none() {\n"
+         "        let prefix = match length {\n"
+         "            128 => \"A128\",\n"
+         "            192 => \"A192\",\n"
+         "            256 => \"A256\",\n"
+         "            _ => {\n"
+         "                return Err(DOMException::data_error(\n"
+         "                    ctx,\n"
+         "                    format!(\"AES keys must be 128, 192 or 256 bits, not {length}\"),\n"
+         "                ))\n"
+         "            }\n"
+         "        };\n"
+         "        if let Some(alg) = alg {\n"
+         "            validate_symmetric_alg(ctx, &alg, prefix, &algorithm_name[\"AES-\".len()..])?;\n"
+         "        }\n"
+         "    }\n"
+         "\n"
+         "    *data = bytes;\n"
+         "    Ok(length)\n"
+         "}\n"
+         "\n"
+         "/// A JWK's `alg` has to be the key's own.\n"
+         "fn validate_symmetric_alg(ctx: &Ctx<'_>, alg: &str, prefix: &str, suffix: &str) -> Result<()> {\n"
+         "    if alg.strip_prefix(prefix) == Some(suffix) {\n"
+         "        return Ok(());\n"
+         "    }\n"
+         "    Err(DOMException::data_error(\n"
+         "        ctx,\n"
+         "        [\"JWK 'alg' parameter must be '\", prefix, suffix, \"'\"].concat(),\n"
+         "    ))\n"
+         "}\n"
+         "\n"),
+        # RSA-OAEP with SHA-1 is "RSA-OAEP" in a JWK. LLRT exported "RSA-OAEP-1", still accepted.
+        ("                    \"RSA-OAEP\" => alg.strip_prefix(\"RSA-OAEP-\"),\n",
+         "                    \"RSA-OAEP\" if alg == \"RSA-OAEP\" => Some(\"1\"),\n"
+         "                    \"RSA-OAEP\" => alg.strip_prefix(\"RSA-OAEP-\"),\n"),
+        # The error of a missing JWK field names it, and the error of a field's getter stays.
+        ("fn get_jwk_required_string<'js>(\n",
+         "fn get_jwk_optional_string<'js>(\n    ctx: &Ctx<'js>,\n    object: &Object<'js>,\n    name: &str,\n"
+         ") -> Result<Option<String>> {\n"
+         "    object.get_optional(name).map_err(|error| {\n"
+         "        if error.is_exception() {\n            return error;\n        }\n"
+         "        DOMException::data_error(ctx, [\"JWK '\", name, \"' parameter must be a string\"].concat())\n"
+         "    })\n}\n\n"
+         "#[cfg(feature = \"_subtle-full\")]\nfn get_jwk_required_string<'js>(\n"),
+        ("    object\n        .get_required(name, \"keyData\")\n        .or_throw_data_error(ctx)\n",
+         "    get_jwk_optional_string(ctx, object, name)?.ok_or_else(|| {\n"
+         "        DOMException::data_error(ctx, [\"JWK '\", name, \"' parameter is required\"].concat())\n"
+         "    })\n"),
+        # Bytes that are not a key are a DataError, as they are for the other algorithms.
+        ("PrivateKeyInfoRef::from_der(object_bytes.as_bytes(ctx)?).or_throw(ctx)?;",
+         "PrivateKeyInfoRef::from_der(object_bytes.as_bytes(ctx)?).or_throw_data_error(ctx)?;"),
+        ("            let pk_info = spki::SubjectPublicKeyInfoRef::try_from(object_bytes.as_bytes(ctx)?)\n"
+         "                .or_throw(ctx)?;\n",
+         "            let pk_info = spki::SubjectPublicKeyInfoRef::try_from(object_bytes.as_bytes(ctx)?)\n"
+         "                .or_throw_data_error(ctx)?;\n"),
+        ("OctetString::from_der(pkcs8.private_key.as_bytes())\n                    .or_throw(ctx)?\n",
+         "OctetString::from_der(pkcs8.private_key.as_bytes())\n                    .or_throw_data_error(ctx)?\n"),
+    ],
+    "modules/llrt_crypto/src/subtle/export_key.rs": [
+        ("            obj.set(\"alg\", [alg_prefix, alg_suffix].concat())?;\n",
+         "            let alg = [alg_prefix, alg_suffix].concat();\n"
+         "            // RSA-OAEP with SHA-1 has no suffix.\n"
+         "            obj.set(\"alg\", alg.strip_suffix(\"-1\").unwrap_or(&alg))?;\n"),
     ],
     # PBKDF2 runs synchronously on the JS thread, where the VM's interrupt budget
     # cannot stop it: cap its work (iterations x output hash blocks) at 10,000,000,
@@ -233,9 +497,30 @@ SOURCE_PATCHES = {
          "/// The most PBKDF2 work (iterations times output hash blocks) one call may do.\n"
          "pub const PBKDF2_MAX_WORK: u64 = 10_000_000;\n\nfn truncate_derived_bits("),
     ],
-    # A host without LLRT's DOMException global (one with its own, or none) gets the
-    # creation error thrown instead of a panic across the JS boundary.
+    # A host without LLRT's DOMException (one with its own, or none) gets its own, or an
+    # Error with the same name; and a failed creation throws its error instead of a panic
+    # across the JS boundary.
     "modules/llrt_exceptions/src/lib.rs": [
+        ("        let primordials = ExceptionPrimordials::get(ctx)?;\n        let ctor = match name {\n",
+         "        let Some(primordials) = ctx.userdata::<ExceptionPrimordials>() else {\n"
+         "            return Self::create_for_host(ctx, name.as_str(), message.into());\n        };\n"
+         "        let ctor = match name {\n"),
+        ("    fn throw_value(ctx: &Ctx<'js>, value: Value<'js>) -> Error {\n",
+         "    /// The error where the host has not called `init`: its own `DOMException`, or else an\n"
+         "    /// `Error` of that name.\n"
+         "    fn create_for_host(ctx: &Ctx<'js>, name: &str, message: String) -> Result<Value<'js>> {\n"
+         "        // The error may replace one pending, which must not be while the host's JS runs.\n"
+         "        ctx.catch();\n"
+         "        // Read here and not in advance: a host may define its globals later, or lazily.\n"
+         "        let global: Value = ctx.globals().get(Self::NAME)?;\n"
+         "        if let Some(constructor) = global.as_constructor() {\n"
+         "            return constructor.construct((message, name));\n        }\n"
+         "        BasePrimordials::init(ctx)?;\n"
+         "        let error: Object = BasePrimordials::get(ctx)?\n"
+         "            .constructor_error\n            .construct((message,))?;\n"
+         "        error.prop(PredefinedAtom::Name, Property::from(name).writable().configurable())?;\n"
+         "        Ok(error.into_value())\n    }\n\n"
+         "    fn throw_value(ctx: &Ctx<'js>, value: Value<'js>) -> Error {\n"),
         ('        let value = Self::create(ctx, name, message).expect("failed to create DOMException");\n'
          '        Self::throw_value(ctx, value)\n',
          '        match Self::create(ctx, name, message) {\n'

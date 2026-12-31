@@ -318,6 +318,7 @@
     "modules/llrt_buffer/src/buffer.rs",
     "modules/llrt_crypto/src/provider/rust/mod.rs",
     "modules/llrt_crypto/src/subtle/derive_bits.rs",
+    "modules/llrt_crypto/src/subtle/export_key.rs",
     "modules/llrt_crypto/src/subtle/key_algorithm.rs",
     "modules/llrt_exceptions/src/lib.rs",
     "modules/llrt_zlib/src/brotli.rs",

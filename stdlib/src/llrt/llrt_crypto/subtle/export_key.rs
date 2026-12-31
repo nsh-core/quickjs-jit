@@ -334,7 +334,9 @@ fn export_jwk<'js>(ctx: &Ctx<'js>, key: &CryptoKey) -> Result<Object<'js>> {
             obj.set("kty", "RSA")?;
             obj.set("n", bytes_to_b64_url_safe_string(&jwk.n))?;
             obj.set("e", bytes_to_b64_url_safe_string(&jwk.e))?;
-            obj.set("alg", [alg_prefix, alg_suffix].concat())?;
+            let alg = [alg_prefix, alg_suffix].concat();
+            // RSA-OAEP with SHA-1 has no suffix.
+            obj.set("alg", alg.strip_suffix("-1").unwrap_or(&alg))?;
             if let Some(d) = jwk.d {
                 obj.set("d", bytes_to_b64_url_safe_string(&d))?;
                 obj.set("p", bytes_to_b64_url_safe_string(&jwk.p.unwrap()))?;

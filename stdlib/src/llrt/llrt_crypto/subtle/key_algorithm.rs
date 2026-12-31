@@ -38,7 +38,7 @@ use crate::crypto::{
 };
 
 #[cfg(feature = "crypto")]
-use super::{algorithm_mismatch_error, util::DataError};
+use super::util::DataError;
 use super::{
     algorithm_not_supported_error,
     crypto_key::KeyKind,
@@ -1754,6 +1754,7 @@ fn import_rsa_key<'js>(
                 let numeric_hash_str = match algorithm_name {
                     "RSASSA-PKCS1-v1_5" => alg.strip_prefix("RS"),
                     "RSA-PSS" => alg.strip_prefix("PS"),
+                    "RSA-OAEP" if alg == "RSA-OAEP" => Some("1"),
                     "RSA-OAEP" => alg.strip_prefix("RSA-OAEP-"),
                     _ => None,
                 };
@@ -1819,7 +1820,8 @@ fn import_rsa_key<'js>(
             (result.modulus_length as usize, result.public_exponent)
         }
         KeyFormatData::Pkcs8(object_bytes) => {
-            let pk_info = PrivateKeyInfoRef::from_der(object_bytes.as_bytes(ctx)?).or_throw(ctx)?;
+            let pk_info = PrivateKeyInfoRef::from_der(object_bytes.as_bytes(ctx)?)
+                .or_throw_data_error(ctx)?;
             validate_oid(pk_info.algorithm.oid)?;
             let result = CRYPTO_PROVIDER
                 .import_rsa_private_key_pkcs8(object_bytes.as_bytes(ctx)?)
@@ -1830,7 +1832,7 @@ fn import_rsa_key<'js>(
         }
         KeyFormatData::Spki(object_bytes) => {
             let pk_info = spki::SubjectPublicKeyInfoRef::try_from(object_bytes.as_bytes(ctx)?)
-                .or_throw(ctx)?;
+                .or_throw_data_error(ctx)?;
             validate_oid(pk_info.algorithm.oid)?;
             let result = CRYPTO_PROVIDER
                 .import_rsa_public_key_spki(object_bytes.as_bytes(ctx)?)
@@ -1852,48 +1854,62 @@ fn import_symmetric_key<'js>(
     kind: &mut KeyKind,
     data: &mut Vec<u8>,
     algorithm_name: &str,
-    _hash: Option<&HashAlgorithm>,
+    hash: Option<&HashAlgorithm>,
 ) -> Result<usize> {
     *kind = KeyKind::Secret;
 
-    match format {
+    let (bytes, alg): (_, Option<String>) = match format {
         #[cfg(feature = "crypto")]
         KeyFormatData::Jwk(object) => {
             validate_jwk_kty(ctx, &object, "oct")?;
-
-            let k: String = get_jwk_required_string(ctx, &object, "k")?;
-            let alg: String = get_jwk_required_string(ctx, &object, "alg")?;
-
-            match (alg.get(..1).unwrap_or_default(), _hash) {
-                //HMAC - HS256, HS512 etc
-                ("H", Some(hash)) => {
-                    if alg.get(2..) != Some(hash.as_numeric_str()) {
-                        return hash_mismatch_error(ctx, hash);
-                    }
-                }
-                //AES - A256KW, A256GCM, A256CRT, A512CBC etc
-                ("A", None) => {
-                    //extract AES-{suffix}
-                    let aes_variant = alg.get(4..);
-
-                    if !aes_variant.is_some_and(|variant| algorithm_name.ends_with(variant)) {
-                        return algorithm_mismatch_error(ctx, algorithm_name);
-                    }
-                }
-                _ => return algorithm_mismatch_error(ctx, algorithm_name),
+            let k = get_jwk_required_string(ctx, &object, "k")?;
+            let alg = get_jwk_optional_string(ctx, &object, "alg")?;
+            if let (Some(alg), Some(hash)) = (&alg, hash) {
+                validate_symmetric_alg(ctx, alg, "HS", hash.as_numeric_str())?;
             }
-
-            *data = bytes_from_b64_url_safe(k.as_bytes()).or_throw(ctx)?;
-            Ok(data.len() * 8)
+            (
+                bytes_from_b64_url_safe(k.as_bytes()).or_throw_data_error(ctx)?,
+                alg,
+            )
         }
         KeyFormatData::Raw(object_bytes) | KeyFormatData::RawSecret(object_bytes) => {
-            let bytes = object_bytes.into_bytes(ctx)?;
-
-            *data = bytes;
-            Ok(data.len() * 8)
+            (object_bytes.into_bytes(ctx)?, None)
         }
-        format => key_format_not_supported_error(ctx, algorithm_name, format.as_str()),
+        format => return key_format_not_supported_error(ctx, algorithm_name, format.as_str()),
+    };
+    let length = bytes.len() * 8;
+
+    // Without a hash the algorithm is an AES one, whose `alg` has the key's length.
+    if hash.is_none() {
+        let prefix = match length {
+            128 => "A128",
+            192 => "A192",
+            256 => "A256",
+            _ => {
+                return Err(DOMException::data_error(
+                    ctx,
+                    format!("AES keys must be 128, 192 or 256 bits, not {length}"),
+                ))
+            }
+        };
+        if let Some(alg) = alg {
+            validate_symmetric_alg(ctx, &alg, prefix, &algorithm_name["AES-".len()..])?;
+        }
     }
+
+    *data = bytes;
+    Ok(length)
+}
+
+/// A JWK's `alg` has to be the key's own.
+fn validate_symmetric_alg(ctx: &Ctx<'_>, alg: &str, prefix: &str, suffix: &str) -> Result<()> {
+    if alg.strip_prefix(prefix) == Some(suffix) {
+        return Ok(());
+    }
+    Err(DOMException::data_error(
+        ctx,
+        ["JWK 'alg' parameter must be '", prefix, suffix, "'"].concat(),
+    ))
 }
 
 // EC algorithm OID for validation
@@ -2098,7 +2114,7 @@ fn import_okp_key<'js>(
             } else {
                 // X25519 internal representation is the inner OCTET STRING.
                 *data = OctetString::from_der(pkcs8.private_key.as_bytes())
-                    .or_throw(ctx)?
+                    .or_throw_data_error(ctx)?
                     .as_bytes()
                     .to_vec();
                 if data.len() != 32 {
@@ -2117,14 +2133,31 @@ fn import_okp_key<'js>(
 }
 
 #[cfg(feature = "crypto")]
+fn get_jwk_optional_string<'js>(
+    ctx: &Ctx<'js>,
+    object: &Object<'js>,
+    name: &str,
+) -> Result<Option<String>> {
+    object.get_optional(name).map_err(|error| {
+        if error.is_exception() {
+            return error;
+        }
+        DOMException::data_error(
+            ctx,
+            ["JWK '", name, "' parameter must be a string"].concat(),
+        )
+    })
+}
+
+#[cfg(feature = "crypto")]
 fn get_jwk_required_string<'js>(
     ctx: &Ctx<'js>,
     object: &Object<'js>,
     name: &str,
 ) -> Result<String> {
-    object
-        .get_required(name, "keyData")
-        .or_throw_data_error(ctx)
+    get_jwk_optional_string(ctx, object, name)?.ok_or_else(|| {
+        DOMException::data_error(ctx, ["JWK '", name, "' parameter is required"].concat())
+    })
 }
 
 #[cfg(feature = "crypto")]
@@ -2264,8 +2297,16 @@ fn create_hash_object<'js>(ctx: &Ctx<'js>, hash: &HashAlgorithm) -> Result<Objec
 }
 
 #[cfg(feature = "crypto")]
+fn algorithm_mismatch_error<T>(ctx: &Ctx<'_>, expected_algorithm: &str) -> Result<T> {
+    Err(DOMException::data_error(
+        ctx,
+        ["Key algorithm must be ", expected_algorithm].concat(),
+    ))
+}
+
+#[cfg(feature = "crypto")]
 pub fn hash_mismatch_error<T>(ctx: &Ctx<'_>, hash: &HashAlgorithm) -> Result<T> {
-    Err(DOMException::type_mismatch_error(
+    Err(DOMException::data_error(
         ctx,
         ["Algorithm hash expected to be ", hash.as_str()].concat(),
     ))

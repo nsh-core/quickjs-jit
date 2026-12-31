@@ -208,12 +208,35 @@ impl<'js> DOMException {
         name: DOMExceptionName,
         message: impl Into<String>,
     ) -> Result<Value<'js>> {
-        let primordials = ExceptionPrimordials::get(ctx)?;
+        let Some(primordials) = ctx.userdata::<ExceptionPrimordials>() else {
+            return Self::create_for_host(ctx, name.as_str(), message.into());
+        };
         let ctor = match name {
             DOMExceptionName::QuotaExceededError => &primordials.constructor_quota_exceeded_error,
             _ => &primordials.constructor_dom_exception,
         };
         ctor.construct((message.into(), name.as_str()))
+    }
+
+    /// The error where the host has not called `init`: its own `DOMException`, or else an
+    /// `Error` of that name.
+    fn create_for_host(ctx: &Ctx<'js>, name: &str, message: String) -> Result<Value<'js>> {
+        // The error may replace one pending, which must not be while the host's JS runs.
+        ctx.catch();
+        // Read here and not in advance: a host may define its globals later, or lazily.
+        let global: Value = ctx.globals().get(Self::NAME)?;
+        if let Some(constructor) = global.as_constructor() {
+            return constructor.construct((message, name));
+        }
+        BasePrimordials::init(ctx)?;
+        let error: Object = BasePrimordials::get(ctx)?
+            .constructor_error
+            .construct((message,))?;
+        error.prop(
+            PredefinedAtom::Name,
+            Property::from(name).writable().configurable(),
+        )?;
+        Ok(error.into_value())
     }
 
     fn throw_value(ctx: &Ctx<'js>, value: Value<'js>) -> Error {
