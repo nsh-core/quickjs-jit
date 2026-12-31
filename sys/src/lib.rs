@@ -74,3 +74,44 @@ include!("inlines/ptr_64.rs");
 include!("inlines/ptr_32_nan_boxing.rs");
 
 include!("inlines/common.rs");
+
+/// Where the bytes of an `ArrayBuffer` come from that are not in memory.
+///
+/// `read` and `write` are called for the bytes a script uses, within the
+/// buffer's length, and return 0, or -1 with an exception pending; they must
+/// not run script. `release` is called once, when the buffer is detached or freed.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct JSArrayBufferSource {
+    pub read: unsafe extern "C" fn(
+        ctx: *mut JSContext,
+        opaque: *mut core::ffi::c_void,
+        offset: usize,
+        out: *mut u8,
+        len: usize,
+    ) -> core::ffi::c_int,
+    pub write: unsafe extern "C" fn(
+        ctx: *mut JSContext,
+        opaque: *mut core::ffi::c_void,
+        offset: usize,
+        bytes: *const u8,
+        len: usize,
+    ) -> core::ffi::c_int,
+    pub release: unsafe extern "C" fn(rt: *mut JSRuntime, opaque: *mut core::ffi::c_void),
+}
+
+extern "C" {
+    /// An `ArrayBuffer` of `len` bytes that `source` reads and writes.
+    /// `JS_GetArrayBuffer` and `JS_GetUint8Array` throw for it.
+    pub fn JS_NewSourcedArrayBuffer(
+        ctx: *mut JSContext,
+        len: usize,
+        source: *const JSArrayBufferSource,
+        opaque: *mut core::ffi::c_void,
+    ) -> JSValue;
+    /// `opaque` of an `ArrayBuffer` made with `source`, null for other values.
+    pub fn JS_GetArrayBufferSource(
+        obj: JSValue,
+        source: *const JSArrayBufferSource,
+    ) -> *mut core::ffi::c_void;
+}

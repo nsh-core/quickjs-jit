@@ -407,3 +407,12 @@ frees the key and the value, so the reference of the map is enough to keep the
 record until its successor is read. `FinalizationRegistry.unregister()` links
 the entries it removed in one direction only. It and `register()` compare
 objects and symbols as pointers, without the general SameValue.
+
+`0067-sourced-array-buffers.patch` adds `JS_NewSourcedArrayBuffer`: an
+`ArrayBuffer` whose bytes are not in memory. The host gives its length and three
+functions: `read`, `write` and `release`. A typed array over it has
+`u.array.count` 0 and no pointer, so the fast paths, the JIT's guard among them,
+skip it with the checks they already have. The slow paths ask the host, whose
+`read` can throw. Methods that need all bytes at once (`sort`, `transfer`,
+`Atomics` and such) throw a `TypeError`. `sys/tests/sourced_array_buffer.rs`
+runs the same scripts on a sourced and an ordinary array.

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- `quickjs-jit-sys`: `JS_NewSourcedArrayBuffer`, an `ArrayBuffer` whose bytes the host reads and
+  writes as they are used, such as those of a large file.
+
 ## quickjs-jit 0.15.5 - 2026-12-30
 
 ### Security

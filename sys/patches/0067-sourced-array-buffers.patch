@@ -1,0 +1,929 @@
+diff --git a/quickjs.c b/quickjs.c
+index 028c0bc..574c993 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1118,6 +1118,10 @@ typedef struct JSArrayBuffer {
+     struct list_head array_list;
+     void *opaque;
+     JSReallocArrayBufferDataFunc *realloc_func;
++    const JSArrayBufferSource *source; /* what reads the bytes when they are
++                                          not in memory: 'data' is NULL then,
++                                          and typed arrays have a count of 0,
++                                          which leaves every fast path */
+ } JSArrayBuffer;
+ 
+ typedef struct JSTypedArray {
+@@ -1623,6 +1627,19 @@ static JSValue js_typed_array_constructor_ta(JSContext *ctx,
+                                              JSValueConst src_obj,
+                                              int classid, uint32_t len);
+ static bool is_typed_array(JSClassID class_id);
++static JSArrayBuffer *js_sourced_buffer(JSObject *p);
++static uint32_t js_sourced_length(JSObject *p);
++static JSValue js_throw_sourced(JSContext *ctx);
++
++/* The length of a typed array, of a sourced buffer too. */
++static inline uint32_t js_typed_array_count(JSObject *p)
++{
++    uint32_t count = p->u.array.count;
++    return likely(count) ? count : js_sourced_length(p);
++}
++static JSValue js_sourced_get(JSContext *ctx, JSObject *p, uint32_t idx);
++static int js_sourced_set(JSContext *ctx, JSObject *p, uint32_t idx,
++                          uint64_t v64);
+ static bool typed_array_is_immutable(JSObject *p);
+ static bool typed_array_is_oob(JSObject *p);
+ static uint32_t typed_array_length(JSObject *p);
+@@ -10947,6 +10964,8 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
+                         /* we avoid duplicating the code */
+                         return JS_GetPropertyUint32(ctx, JS_MKPTR(JS_TAG_OBJECT, p), idx);
+                     } else if (is_typed_array(p->class_id)) {
++                        if (idx < js_sourced_length(p))
++                            return js_sourced_get(ctx, p, idx);
+                         return JS_UNDEFINED;
+                     }
+                 } else if (is_typed_array(p->class_id)) {
+@@ -11315,6 +11334,8 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
+         if (p->fast_array) {
+             if (flags & JS_GPN_STRING_MASK) {
+                 num_keys_count += p->u.array.count;
++                if (is_typed_array(p->class_id))
++                    num_keys_count += js_sourced_length(p);
+             }
+         } else if (p->class_id == JS_CLASS_STRING) {
+             if (flags & JS_GPN_STRING_MASK) {
+@@ -11396,6 +11417,8 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
+         if (p->fast_array) {
+             if (flags & JS_GPN_STRING_MASK) {
+                 len = p->u.array.count;
++                if (is_typed_array(p->class_id))
++                    len += js_sourced_length(p);
+                 goto add_array_keys;
+             }
+         } else if (p->class_id == JS_CLASS_STRING) {
+@@ -11520,13 +11543,17 @@ retry:
+             if (__JS_AtomIsTaggedInt(prop)) {
+                 uint32_t idx;
+                 idx = __JS_AtomToUInt32(prop);
+-                if (idx < p->u.array.count) {
++                if (idx < p->u.array.count ||
++                    (is_typed_array(p->class_id) &&
++                     idx < js_sourced_length(p))) {
+                     if (desc) {
+                         desc->flags = JS_PROP_WRITABLE | JS_PROP_ENUMERABLE |
+                             JS_PROP_CONFIGURABLE;
+                         desc->getter = JS_UNDEFINED;
+                         desc->setter = JS_UNDEFINED;
+                         desc->value = JS_GetPropertyUint32(ctx, JS_MKPTR(JS_TAG_OBJECT, p), idx);
++                        if (JS_IsException(desc->value))
++                            return -1;
+                     } else if (flags_only) {
+                         *pflags = JS_PROP_WRITABLE | JS_PROP_ENUMERABLE |
+                             JS_PROP_CONFIGURABLE;
+@@ -11788,6 +11815,8 @@ JSValue JS_GetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+             /* fast path for array and typed array access */
+             if (js_get_fast_array_element(ctx, p, idx, &val))
+                 return val;
++            if (is_typed_array(p->class_id) && idx < js_sourced_length(p))
++                return js_sourced_get(ctx, p, idx);
+         }
+     } else if (unlikely(tag == JS_TAG_NULL || tag == JS_TAG_UNDEFINED)) {
+         // per spec: not allowed to call ToPropertyKey before ToObject
+@@ -12168,6 +12197,10 @@ static int delete_property(JSContext *ctx, JSObject *p, JSAtom atom)
+                     return false;
+                 }
+             }
++            if (is_typed_array(p->class_id) &&
++                JS_AtomIsArrayIndex(ctx, &idx, atom) &&
++                idx < js_sourced_length(p))
++                return false;
+         } else {
+             const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
+             if (em && em->delete_property) {
+@@ -12478,6 +12511,8 @@ retry:
+                         else
+                             break;
+                     } else if (is_typed_array(p1->class_id)) {
++                        if (p == p1 && idx < js_sourced_length(p1))
++                            return JS_SetPropertyValue(ctx, this_obj, js_int32(idx), val, flags);
+                         goto typed_array_oob;
+                     }
+                 } else if (is_typed_array(p1->class_id)) {
+@@ -12678,6 +12713,7 @@ int JS_SetProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValue v
+ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+                         JSValue prop, JSValue val, int flags)
+ {
++    uint64_t sourced;
+     if (likely(JS_VALUE_GET_TAG(this_obj) == JS_TAG_OBJECT &&
+                JS_VALUE_GET_TAG(prop) == JS_TAG_INT)) {
+         JSObject *p;
+@@ -12722,7 +12758,7 @@ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+             /* Note: the conversion can detach the typed array, so the
+                array bound check must be done after */
+             if (unlikely(idx >= (uint32_t)p->u.array.count))
+-                goto ta_out_of_bound;
++                goto ta_int_out_of_bound;
+             p->u.array.u.uint8_ptr[idx] = v;
+             break;
+         case JS_CLASS_INT8_ARRAY:
+@@ -12732,7 +12768,7 @@ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+             if (typed_array_is_immutable(p))
+                 goto ta_immutable;
+             if (unlikely(idx >= (uint32_t)p->u.array.count))
+-                goto ta_out_of_bound;
++                goto ta_int_out_of_bound;
+             p->u.array.u.uint8_ptr[idx] = v;
+             break;
+         case JS_CLASS_INT16_ARRAY:
+@@ -12742,7 +12778,7 @@ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+             if (typed_array_is_immutable(p))
+                 goto ta_immutable;
+             if (unlikely(idx >= (uint32_t)p->u.array.count))
+-                goto ta_out_of_bound;
++                goto ta_int_out_of_bound;
+             p->u.array.u.uint16_ptr[idx] = v;
+             break;
+         case JS_CLASS_INT32_ARRAY:
+@@ -12752,7 +12788,7 @@ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+             if (typed_array_is_immutable(p))
+                 goto ta_immutable;
+             if (unlikely(idx >= (uint32_t)p->u.array.count))
+-                goto ta_out_of_bound;
++                goto ta_int_out_of_bound;
+             p->u.array.u.uint32_ptr[idx] = v;
+             break;
+         case JS_CLASS_BIG_INT64_ARRAY:
+@@ -12764,8 +12800,10 @@ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+                     goto ta_cvt_fail;
+                 if (typed_array_is_immutable(p))
+                     goto ta_immutable;
+-                if (unlikely(idx >= (uint32_t)p->u.array.count))
++                if (unlikely(idx >= (uint32_t)p->u.array.count)) {
++                    sourced = v;
+                     goto ta_out_of_bound;
++                }
+                 p->u.array.u.uint64_ptr[idx] = v;
+             }
+             break;
+@@ -12775,7 +12813,7 @@ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+             if (typed_array_is_immutable(p))
+                 goto ta_immutable;
+             if (unlikely(idx >= (uint32_t)p->u.array.count))
+-                goto ta_out_of_bound;
++                goto ta_float_out_of_bound;
+             p->u.array.u.fp16_ptr[idx] = tofp16(d);
+             break;
+         case JS_CLASS_FLOAT32_ARRAY:
+@@ -12784,7 +12822,7 @@ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+             if (typed_array_is_immutable(p))
+                 goto ta_immutable;
+             if (unlikely(idx >= (uint32_t)p->u.array.count))
+-                goto ta_out_of_bound;
++                goto ta_float_out_of_bound;
+             p->u.array.u.float_ptr[idx] = d;
+             break;
+         case JS_CLASS_FLOAT64_ARRAY:
+@@ -12801,7 +12839,24 @@ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+                 return false;
+             }
+             if (unlikely(idx >= (uint32_t)p->u.array.count)) {
++            ta_float_out_of_bound:
++                if (p->class_id == JS_CLASS_FLOAT16_ARRAY) {
++                    sourced = tofp16(d);
++                } else if (p->class_id == JS_CLASS_FLOAT32_ARRAY) {
++                    union { float f; uint32_t u32; } u;
++                    u.f = d;
++                    sourced = u.u32;
++                } else {
++                    JSFloat64Union u;
++                    u.d = d;
++                    sourced = u.u64;
++                }
++                goto ta_out_of_bound;
++            ta_int_out_of_bound:
++                sourced = (uint32_t)v;
+             ta_out_of_bound:
++                if (idx < js_sourced_length(p))
++                    return js_sourced_set(ctx, p, idx, sourced);
+                 if (typed_array_is_oob(p))
+                     if (flags & JS_PROP_DEFINE_PROPERTY)
+                         return JS_ThrowTypeErrorOrFalse(ctx, flags, "out-of-bound numeric index");
+@@ -13326,7 +13381,7 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
+             }
+             idx = __JS_AtomToUInt32(prop);
+             /* if the typed array is detached, p->u.array.count = 0 */
+-            if (idx >= p->u.array.count) {
++            if (idx >= p->u.array.count && idx >= js_sourced_length(p)) {
+             typed_array_oob:
+                 return JS_ThrowTypeErrorOrFalse(ctx, flags, "out-of-bound index in typed array");
+             }
+@@ -18684,6 +18739,8 @@ static JSValue build_for_in_iterator(JSContext *ctx, JSValue obj)
+         /* for fast arrays, we only store the number of elements */
+         it->is_array = true;
+         it->array_length = p->u.array.count;
++        if (is_typed_array(p->class_id))
++            it->array_length += js_sourced_length(p);
+     } else {
+     normal_case:
+         if (JS_GetOwnPropertyNamesInternal(ctx, &tab_atom, &tab_atom_count, p,
+@@ -44528,6 +44585,10 @@ static int JS_WriteArrayBuffer(BCWriterState *s, JSValueConst obj)
+         JS_ThrowTypeErrorDetachedArrayBuffer(s->ctx);
+         return -1;
+     }
++    if (abuf->source) {
++        js_throw_sourced(s->ctx);
++        return -1;
++    }
+     bc_put_u8(s, BC_TAG_ARRAY_BUFFER);
+     bc_put_leb128(s, abuf->byte_length);
+     bc_put_leb128(s, abuf->max_byte_length);
+@@ -49030,7 +49091,7 @@ static int js_typed_array_get_length_unsafe(JSContext *ctx, JSValueConst obj)
+         JS_ThrowTypeErrorArrayBufferOOB(ctx);
+         return -1;
+     }
+-    return p->u.array.count;
++    return js_typed_array_count(p);
+ }
+ 
+ static JSValue js_typed_array___speciesCreate(JSContext *ctx,
+@@ -50838,7 +50899,7 @@ static JSValue js_array_iterator_next(JSContext *ctx, JSValueConst this_val,
+             JS_ThrowTypeErrorArrayBufferOOB(ctx);
+             goto fail1;
+         }
+-        len = p->u.array.count;
++        len = js_typed_array_count(p);
+     } else {
+         if (js_get_length32(ctx, &len, it->obj)) {
+         fail1:
+@@ -65110,6 +65171,7 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
+     abuf->shared = (class_id == JS_CLASS_SHARED_ARRAY_BUFFER);
+     abuf->opaque = opaque;
+     abuf->realloc_func = realloc_func;
++    abuf->source = NULL;
+     if (alloc_flag && buf)
+         memcpy(abuf->data, buf, len);
+     JS_SetOpaqueInternal(obj, abuf);
+@@ -65256,6 +65318,8 @@ static void js_array_buffer_finalizer(JSRuntime *rt, JSValueConst val)
+         if (abuf->shared && rt->sab_funcs.sab_free) {
+             rt->sab_funcs.sab_free(rt->sab_funcs.sab_opaque, abuf->data);
+         } else {
++            if (abuf->source)
++                abuf->source->release(rt, abuf->opaque);
+             if (abuf->realloc_func)
+                 abuf->realloc_func(rt, abuf->opaque, abuf->data, 0);
+         }
+@@ -65263,6 +65327,132 @@ static void js_array_buffer_finalizer(JSRuntime *rt, JSValueConst val)
+     }
+ }
+ 
++/* Buffers whose bytes are read when they are used. A typed array over one has
++   a count of 0, so that the paths which use memory directly, the JIT's too,
++   pass it by without a check of their own. */
++
++static JSValue js_throw_sourced(JSContext *ctx)
++{
++    return JS_ThrowTypeError(ctx, "the bytes of this buffer are not in memory: "
++                             "use a copy of the part you need (slice())");
++}
++
++static JSArrayBuffer *js_sourced_buffer(JSObject *p)
++{
++    JSArrayBuffer *abuf;
++
++    /* the buffer may be freed before the array: see the finalizers */
++    if (p->u.array.count || !p->u.typed_array || !p->u.typed_array->link.next)
++        return NULL;
++    abuf = p->u.typed_array->buffer->u.array_buffer;
++    return abuf->source ? abuf : NULL;
++}
++
++/* The length of a typed array over a sourced buffer, 0 for others. */
++static uint32_t js_sourced_length(JSObject *p)
++{
++    if (!js_sourced_buffer(p))
++        return 0;
++    return p->u.typed_array->length >> typed_array_size_log2(p->class_id);
++}
++
++/* 'idx' and 'count' are in bounds. */
++static int js_sourced_read(JSContext *ctx, JSObject *p, uint32_t idx,
++                           void *out, uint32_t count)
++{
++    JSArrayBuffer *abuf = js_sourced_buffer(p);
++    int shift = typed_array_size_log2(p->class_id);
++    return abuf->source->read(ctx, abuf->opaque, p->u.typed_array->offset +
++                              ((size_t)idx << shift), out, (size_t)count << shift);
++}
++
++static JSValue js_sourced_get(JSContext *ctx, JSObject *p, uint32_t idx)
++{
++    union {
++        uint8_t u8; int8_t i8; uint16_t u16; int16_t i16; uint32_t u32;
++        int32_t i32; uint64_t u64; int64_t i64; float f; double d;
++    } u;
++
++    if (js_sourced_read(ctx, p, idx, &u, 1))
++        return JS_EXCEPTION;
++    switch (p->class_id) {
++    case JS_CLASS_INT8_ARRAY: return js_int32(u.i8);
++    case JS_CLASS_UINT8C_ARRAY:
++    case JS_CLASS_UINT8_ARRAY: return js_int32(u.u8);
++    case JS_CLASS_INT16_ARRAY: return js_int32(u.i16);
++    case JS_CLASS_UINT16_ARRAY: return js_int32(u.u16);
++    case JS_CLASS_INT32_ARRAY: return js_int32(u.i32);
++    case JS_CLASS_UINT32_ARRAY: return js_uint32(u.u32);
++    case JS_CLASS_BIG_INT64_ARRAY: return JS_NewBigInt64(ctx, u.i64);
++    case JS_CLASS_BIG_UINT64_ARRAY: return JS_NewBigUint64(ctx, u.u64);
++    case JS_CLASS_FLOAT16_ARRAY: return js_float64(fromfp16(u.u16));
++    case JS_CLASS_FLOAT32_ARRAY: return js_float64(u.f);
++    default: return js_float64(u.d);
++    }
++}
++
++/* Writes 'count' elements of the bits 'v64' has for the array's type. */
++static int js_sourced_fill(JSContext *ctx, JSObject *p, uint32_t idx,
++                           uint32_t count, uint64_t v64)
++{
++    JSArrayBuffer *abuf = js_sourced_buffer(p);
++    int shift = typed_array_size_log2(p->class_id);
++    size_t at = p->u.typed_array->offset + ((size_t)idx << shift);
++    size_t left = (size_t)count << shift, i, n;
++    uint64_t block[512];
++
++    for (i = 0; i < min_int64(left, sizeof(block)); i += (size_t)1 << shift) {
++        uint8_t *out = (uint8_t *)block + i;
++        switch (shift) {
++        case 0: *out = v64; break;
++        case 1: put_u16(out, v64); break;
++        case 2: put_u32(out, v64); break;
++        default: put_u64(out, v64); break;
++        }
++    }
++    for (; left > 0; left -= n, at += n) {
++        n = min_int64(left, sizeof(block));
++        if (abuf->source->write(ctx, abuf->opaque, at, (uint8_t *)block, n))
++            return -1;
++    }
++    return 0;
++}
++
++static int js_sourced_set(JSContext *ctx, JSObject *p, uint32_t idx,
++                          uint64_t v64)
++{
++    return js_sourced_fill(ctx, p, idx, 1, v64) ? -1 : true;
++}
++
++JSValue JS_NewSourcedArrayBuffer(JSContext *ctx, size_t len,
++                                 const JSArrayBufferSource *source, void *opaque)
++{
++    JSArrayBuffer *abuf;
++    JSValue obj;
++
++    if (len > INT32_MAX)
++        return JS_ThrowRangeError(ctx, "invalid array buffer length");
++    obj = js_array_buffer_constructor3(ctx, JS_UNDEFINED, 0, NULL,
++                                       JS_CLASS_ARRAY_BUFFER, NULL, NULL, NULL,
++                                       /*alloc_flag*/false);
++    if (JS_IsException(obj))
++        return obj;
++    abuf = JS_VALUE_GET_OBJ(obj)->u.array_buffer;
++    js_free(ctx, abuf->data);
++    abuf->data = NULL;
++    abuf->realloc_func = NULL;
++    abuf->byte_length = len;
++    abuf->source = source;
++    abuf->opaque = opaque;
++    return obj;
++}
++
++void *JS_GetArrayBufferSource(JSValueConst obj, const JSArrayBufferSource *source)
++{
++    JSArrayBuffer *abuf = JS_GetOpaque(obj, JS_CLASS_ARRAY_BUFFER);
++    return abuf && abuf->source && abuf->source == source ? abuf->opaque : NULL;
++}
++
+ static JSValue js_array_buffer_isView(JSContext *ctx,
+                                       JSValueConst this_val,
+                                       int argc, JSValueConst *argv)
+@@ -65358,6 +65548,11 @@ void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
+ 
+     if (!abuf || abuf->detached)
+         return;
++    if (abuf->source) {
++        abuf->source->release(ctx->rt, abuf->opaque);
++        abuf->source = NULL;
++        abuf->opaque = NULL;
++    }
+     if (abuf->realloc_func) {
+         abuf->realloc_func(ctx->rt, abuf->opaque, abuf->data, 0);
+         /* The backing data has been released. Do not release it again when
+@@ -65427,6 +65622,10 @@ uint8_t *JS_GetArrayBuffer(JSContext *ctx, size_t *psize, JSValueConst obj)
+         JS_ThrowTypeErrorDetachedArrayBuffer(ctx);
+         goto fail;
+     }
++    if (abuf->source) {
++        js_throw_sourced(ctx);
++        goto fail;
++    }
+     *psize = abuf->byte_length;
+     return abuf->data;
+  fail:
+@@ -65509,6 +65708,8 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val,
+         return JS_ThrowTypeErrorImmutableArrayBuffer(ctx);
+     if (abuf->detached)
+         return JS_ThrowTypeErrorDetachedArrayBuffer(ctx);
++    if (abuf->source)
++        return js_throw_sourced(ctx);
+     pmax_len = NULL;
+     if (magic == JS_ARRAY_BUFFER_TRANSFER) {
+         if (array_buffer_is_resizable(abuf)) { // carry over maxByteLength
+@@ -65702,7 +65903,16 @@ static JSValue js_array_buffer_slice(JSContext *ctx,
+             JS_ThrowTypeErrorDetachedArrayBuffer(ctx);
+         goto fail;
+     }
+-    memcpy(new_abuf->data, abuf->data + start, new_len);
++    if (new_abuf->source) {
++        js_throw_sourced(ctx);
++        goto fail;
++    }
++    if (abuf->source) {
++        if (abuf->source->read(ctx, abuf->opaque, start, new_abuf->data, new_len))
++            goto fail;
++    } else {
++        memcpy(new_abuf->data, abuf->data + start, new_len);
++    }
+     new_abuf->immutable = immutable;
+     return new_obj;
+  fail:
+@@ -65812,7 +66022,7 @@ static JSValue js_typed_array_get_length(JSContext *ctx, JSValueConst this_val)
+     p = get_typed_array(ctx, this_val);
+     if (!p)
+         return JS_EXCEPTION;
+-    return js_int32(p->u.array.count);
++    return js_int32(js_typed_array_count(p));
+ }
+ 
+ #ifdef CONFIG_JIT_ABI
+@@ -66010,7 +66220,7 @@ static JSValue js_typed_array_get_byteLength(JSContext *ctx, JSValueConst this_v
+     if (!ta->track_rab)
+         return js_uint32(ta->length);
+     size_log2 = typed_array_size_log2(p->class_id);
+-    return js_int64((int64_t)p->u.array.count << size_log2);
++    return js_int64((int64_t)js_typed_array_count(p) << size_log2);
+ }
+ 
+ static JSValue js_typed_array_get_byteOffset(JSContext *ctx, JSValueConst this_val)
+@@ -66067,7 +66277,7 @@ JSValue JS_GetTypedArrayBuffer(JSContext *ctx, JSValueConst obj,
+     if (pbyte_offset)
+         *pbyte_offset = ta->offset;
+     if (pbyte_length)
+-        *pbyte_length = (size_t)p->u.array.count << typed_array_size_log2(p->class_id);
++        *pbyte_length = (size_t)js_typed_array_count(p) << typed_array_size_log2(p->class_id);
+     if (pbytes_per_element) {
+         *pbytes_per_element = 1 << typed_array_size_log2(p->class_id);
+     }
+@@ -66094,6 +66304,10 @@ uint8_t *JS_GetUint8Array(JSContext *ctx, size_t *psize, JSValueConst obj)
+     }
+     ta = p->u.typed_array;
+     abuf = ta->buffer->u.array_buffer;
++    if (abuf->source) {
++        js_throw_sourced(ctx);
++        goto fail;
++    }
+ 
+     *psize = p->u.array.count;
+     return abuf->data + ta->offset;
+@@ -66141,7 +66355,7 @@ static JSValue js_typed_array_set_internal(JSContext *ctx,
+         JS_ThrowTypeErrorArrayBufferOOB(ctx);
+         goto fail;
+     }
+-    dst_len = p->u.array.count;
++    dst_len = js_typed_array_count(p);
+     src_obj = JS_ToObject(ctx, src);
+     if (JS_IsException(src_obj))
+         goto fail;
+@@ -66156,12 +66370,21 @@ static JSValue js_typed_array_set_internal(JSContext *ctx,
+         if (typed_array_is_oob(src_p))
+             goto detached;
+ 
+-        src_len = src_p->u.array.count;
++        src_len = js_typed_array_count(src_p);
+         if (offset > dst_len - src_len)
+             goto range_error;
+ 
+         /* copying between typed objects */
+-        if (src_p->class_id == p->class_id) {
++        if (dest_abuf->source || src_abuf->source) {
++            /* into memory at once, else one by one */
++            if (src_p->class_id == p->class_id && !dest_abuf->source) {
++                if (src_len > 0 &&
++                    js_sourced_read(ctx, src_p, 0, dest_abuf->data +
++                                    dest_ta->offset + (offset << shift), src_len))
++                    goto fail;
++                goto done;
++            }
++        } else if (src_p->class_id == p->class_id) {
+             /* same type, use memmove */
+             memmove(dest_abuf->data + dest_ta->offset + (offset << shift),
+                     src_abuf->data + src_ta->offset, src_len << shift);
+@@ -66215,7 +66438,7 @@ static JSValue js_typed_array_at(JSContext *ctx, JSValueConst this_val,
+         return JS_EXCEPTION;
+     if (typed_array_is_oob(p))
+         return JS_ThrowTypeErrorArrayBufferOOB(ctx);
+-    len = p->u.array.count;
++    len = js_typed_array_count(p);
+ 
+     // note: can change p->u.array.count
+     if (JS_ToInt64Sat(ctx, &idx, argv[0]))
+@@ -66224,8 +66447,11 @@ static JSValue js_typed_array_at(JSContext *ctx, JSValueConst this_val,
+     if (idx < 0)
+         idx = len + idx;
+ 
+-    if (idx < 0 || idx >= len || idx >= p->u.array.count)
++    if (idx < 0 || idx >= len || idx >= p->u.array.count) {
++        if (idx >= 0 && idx < len && idx < js_sourced_length(p))
++            return js_sourced_get(ctx, p, idx);
+         return JS_UNDEFINED;
++    }
+ 
+     switch (p->class_id) {
+     case JS_CLASS_INT8_ARRAY:
+@@ -66272,7 +66498,7 @@ static JSValue js_typed_array_with(JSContext *ctx, JSValueConst this_val,
+     if (!p)
+         return JS_EXCEPTION;
+ 
+-    len = p->u.array.count;
++    len = js_typed_array_count(p);
+     if (JS_ToInt64Sat(ctx, &idx, argv[0]))
+         return JS_EXCEPTION;
+     /* resolve negative index using original length (spec step 5-6) */
+@@ -66291,7 +66517,7 @@ static JSValue js_typed_array_with(JSContext *ctx, JSValueConst this_val,
+         JS_FreeValue(ctx, val);
+         return JS_ThrowTypeErrorArrayBufferOOB(ctx);
+     }
+-    newlen = p->u.array.count;
++    newlen = js_typed_array_count(p);
+     if (idx < 0 || idx >= newlen) {
+         JS_FreeValue(ctx, val);
+         return JS_ThrowRangeError(ctx, "invalid typed array index");
+@@ -66331,8 +66557,16 @@ static JSValue js_typed_array_with(JSContext *ctx, JSValueConst this_val,
+     if (copy_len > 0) {
+         ta = p->u.typed_array;
+         src_abuf = ta->buffer->u.array_buffer;
+-        memcpy(abuf->data, src_abuf->data + ta->offset,
+-               (size_t)copy_len << size_log2);
++        if (src_abuf->source) {
++            if (js_sourced_read(ctx, p, 0, abuf->data, copy_len)) {
++                JS_FreeValue(ctx, val);
++                JS_FreeValue(ctx, arr);
++                return JS_EXCEPTION;
++            }
++        } else {
++            memcpy(abuf->data, src_abuf->data + ta->offset,
++                   (size_t)copy_len << size_log2);
++        }
+     }
+ 
+     if (JS_SetPropertyInt64(ctx, arr, idx, val) < 0) {
+@@ -66559,6 +66793,8 @@ static JSValue js_typed_array_copyWithin(JSContext *ctx, JSValueConst this_val,
+         return JS_ThrowTypeErrorImmutableArrayBuffer(ctx);
+     if (typed_array_is_oob(p))
+         return JS_ThrowTypeErrorArrayBufferOOB(ctx);
++    if (js_sourced_buffer(p))
++        return js_throw_sourced(ctx);
+     len = p->u.array.count;
+ 
+     if (JS_ToInt32Clamp(ctx, &to, argv[0], 0, len, len))
+@@ -66603,7 +66839,7 @@ static JSValue js_typed_array_fill(JSContext *ctx, JSValueConst this_val,
+         return JS_ThrowTypeErrorImmutableArrayBuffer(ctx);
+     if (typed_array_is_oob(p))
+         return JS_ThrowTypeErrorArrayBufferOOB(ctx);
+-    len = p->u.array.count;
++    len = js_typed_array_count(p);
+ 
+     if (p->class_id == JS_CLASS_UINT8C_ARRAY) {
+         int32_t v;
+@@ -66655,7 +66891,12 @@ static JSValue js_typed_array_fill(JSContext *ctx, JSValueConst this_val,
+         return JS_ThrowTypeErrorArrayBufferOOB(ctx);
+ 
+     // RAB may have been resized by evil .valueOf method
+-    final = min_int(final, p->u.array.count);
++    final = min_int(final, js_typed_array_count(p));
++    if (js_sourced_buffer(p)) {
++        if (k < final && js_sourced_fill(ctx, p, k, final - k, v64))
++            return JS_EXCEPTION;
++        return js_dup(this_val);
++    }
+     shift = typed_array_size_log2(p->class_id);
+     switch(shift) {
+     case 0:
+@@ -66749,6 +66990,31 @@ exception:
+ #define special_lastIndexOf 1
+ #define special_includes -1
+ 
++/* The first match in a sourced array from 'k' on ('k' to 0 for lastIndexOf),
++   -1 without one, -2 with an exception. Elements are primitives: comparing
++   them runs no code. */
++static int js_sourced_index_of(JSContext *ctx, JSObject *p, JSValueConst value,
++                               int k, int stop, int special)
++{
++    int inc = special == special_lastIndexOf ? -1 : 1;
++    uint32_t polled = 0;
++
++    for (; k != stop; k += inc) {
++        JSValue val = js_sourced_get(ctx, p, k);
++        bool found;
++        if (JS_IsException(val))
++            return -2;
++        found = special == special_includes ? js_same_value_zero(ctx, val, value)
++                                            : js_strict_eq(ctx, val, value);
++        JS_FreeValue(ctx, val);
++        if (found)
++            return k;
++        if ((++polled & 0xffff) == 0 && js_poll_interrupts(ctx))
++            return -2;
++    }
++    return -1;
++}
++
+ static JSValue js_typed_array_indexOf(JSContext *ctx, JSValueConst this_val,
+                                       int argc, JSValueConst *argv, int special)
+ {
+@@ -66764,7 +67030,7 @@ static JSValue js_typed_array_indexOf(JSContext *ctx, JSValueConst this_val,
+         return JS_EXCEPTION;
+     if (typed_array_is_oob(p))
+         return JS_ThrowTypeErrorArrayBufferOOB(ctx);
+-    len = p->u.array.count;
++    len = js_typed_array_count(p);
+ 
+     if (len == 0)
+         goto done;
+@@ -66800,7 +67066,7 @@ static JSValue js_typed_array_indexOf(JSContext *ctx, JSValueConst this_val,
+ 
+     /* if the array was detached, no need to go further (but no
+        exception is raised) */
+-    if (typed_array_is_oob(p) || len > p->u.array.count) {
++    if (typed_array_is_oob(p) || len > js_typed_array_count(p)) {
+         /* "includes" scans all the properties, so "undefined" can match */
+         if (special == special_includes) {
+             if (JS_IsUndefined(argv[0]))
+@@ -66816,6 +67082,12 @@ static JSValue js_typed_array_indexOf(JSContext *ctx, JSValueConst this_val,
+     }
+ 
+     // RAB may have been resized by evil .valueOf method
++    if (js_sourced_buffer(p)) {
++        res = js_sourced_index_of(ctx, p, argv[0], k, stop, special);
++        if (res < -1)
++            goto exception;
++        goto done;
++    }
+     len = min_int(len, p->u.array.count);
+     if (len == 0)
+         goto done;
+@@ -67068,7 +67340,7 @@ static JSValue js_typed_array_join(JSContext *ctx, JSValueConst this_val,
+         return JS_EXCEPTION;
+     if (typed_array_is_oob(p))
+         return JS_ThrowTypeErrorArrayBufferOOB(ctx);
+-    len = oldlen = newlen = p->u.array.count;
++    len = oldlen = newlen = js_typed_array_count(p);
+ 
+     c = ',';    /* default separator */
+     if (!toLocaleString && argc > 0 && !JS_IsUndefined(argv[0])) {
+@@ -67081,7 +67353,7 @@ static JSValue js_typed_array_join(JSContext *ctx, JSValueConst this_val,
+         else
+             c = -1;
+         // ToString(sep) can detach or resize the arraybuffer as a side effect
+-        newlen = p->u.array.count;
++        newlen = js_typed_array_count(p);
+         len = min_int(len, newlen);
+     }
+     string_buffer_init(ctx, b, 0);
+@@ -67144,6 +67416,8 @@ static JSValue js_typed_array_reverse(JSContext *ctx, JSValueConst this_val,
+     p = JS_VALUE_GET_OBJ(this_val);
+     if (typed_array_is_immutable(p))
+         return JS_ThrowTypeErrorImmutableArrayBuffer(ctx);
++    if (js_sourced_buffer(p))
++        return js_throw_sourced(ctx);
+     if (len > 0) {
+         switch (typed_array_size_log2(p->class_id)) {
+         case 0:
+@@ -67207,7 +67481,7 @@ static JSValue js_typed_array_toReversed(JSContext *ctx, JSValueConst this_val,
+     if (!p)
+         return JS_EXCEPTION;
+     arr = js_typed_array_constructor_ta(ctx, JS_UNDEFINED, this_val,
+-                                        p->class_id, p->u.array.count);
++                                        p->class_id, js_typed_array_count(p));
+     if (JS_IsException(arr))
+         return JS_EXCEPTION;
+     ret = js_typed_array_reverse(ctx, arr, argc, argv);
+@@ -67229,7 +67503,7 @@ static JSValue js_typed_array_slice(JSContext *ctx, JSValueConst this_val,
+         return JS_EXCEPTION;
+     if (typed_array_is_oob(p))
+         return JS_ThrowTypeErrorArrayBufferOOB(ctx);
+-    len = p->u.array.count;
++    len = js_typed_array_count(p);
+ 
+     if (JS_ToInt32Clamp(ctx, &start, argv[0], 0, len, len))
+         goto exception;
+@@ -67251,10 +67525,19 @@ static JSValue js_typed_array_slice(JSContext *ctx, JSValueConst this_val,
+         ||  validate_typed_array(ctx, arr))
+             goto exception;
+ 
+-        if (len != p->u.array.count)
++        if (len != js_typed_array_count(p))
+             goto slow_path;
+ 
+         p1 = get_typed_array(ctx, arr);
++        if (js_sourced_buffer(p1))
++            goto slow_path;
++        if (js_sourced_buffer(p)) {
++            if (p->class_id != p1->class_id || p1->u.array.count < count)
++                goto slow_path;
++            if (js_sourced_read(ctx, p, start, p1->u.array.u.ptr, count))
++                goto exception;
++            return arr;
++        }
+         if (p1 != NULL && p->class_id == p1->class_id &&
+             typed_array_length(p1) >= count &&
+             typed_array_length(p) >= start + count) {
+@@ -67276,7 +67559,7 @@ static JSValue js_typed_array_slice(JSContext *ctx, JSValueConst this_val,
+             }
+         } else {
+         slow_path:
+-            space = max_int(0, p->u.array.count - start);
++            space = max_int(0, js_typed_array_count(p) - start);
+             count = min_int(count, space);
+             for (n = 0; n < count; n++) {
+                 val = JS_GetPropertyValue(ctx, this_val, js_int32(start + n));
+@@ -67307,7 +67590,7 @@ static JSValue js_typed_array_subarray(JSContext *ctx, JSValueConst this_val,
+     p = get_typed_array(ctx, this_val);
+     if (!p)
+         goto exception;
+-    len = p->u.array.count;
++    len = js_typed_array_count(p);
+     if (JS_ToInt32Clamp(ctx, &start, argv[0], 0, len, len))
+         goto exception;
+     final = len;
+@@ -67538,6 +67821,8 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
+     if (!JS_IsUndefined(tsc.cmp) && check_function(ctx, tsc.cmp))
+         return JS_EXCEPTION;
+ 
++    if (js_sourced_buffer(p))
++        return js_throw_sourced(ctx);
+     len = p->u.array.count;
+     if (len > 1) {
+         switch (p->class_id) {
+@@ -67673,7 +67958,7 @@ static JSValue js_typed_array_toSorted(JSContext *ctx, JSValueConst this_val,
+     if (!p)
+         return JS_EXCEPTION;
+     arr = js_typed_array_constructor_ta(ctx, JS_UNDEFINED, this_val,
+-                                        p->class_id, p->u.array.count);
++                                        p->class_id, js_typed_array_count(p));
+     if (JS_IsException(arr))
+         return JS_EXCEPTION;
+     ret = js_typed_array_sort(ctx, arr, argc, argv);
+@@ -67766,6 +68051,11 @@ static int typed_array_init(JSContext *ctx, JSValue obj, JSValue buffer,
+     ta->track_rab = track_rab;
+     list_add_tail(&ta->link, &abuf->array_list);
+     p->u.typed_array = ta;
++    if (unlikely(abuf->source)) {
++        p->u.array.count = 0;
++        p->u.array.u.ptr = NULL;
++        return 0;
++    }
+     p->u.array.count = len;
+     p->u.array.u.ptr = abuf->data + offset;
+     return 0;
+@@ -67893,7 +68183,7 @@ static JSValue js_typed_array_constructor_ta(JSContext *ctx,
+         JS_ThrowTypeError(ctx, "Cannot mix BigInt and other types, use explicit conversions");
+         goto fail;
+     }
+-    if (len > p->u.array.count) {
++    if (len > js_typed_array_count(p)) {
+         JS_ThrowRangeError(ctx, "length out of bounds");
+         goto fail;
+     }
+@@ -67917,7 +68207,12 @@ static JSValue js_typed_array_constructor_ta(JSContext *ctx,
+         goto fail;
+     if (p->class_id == classid) {
+         /* same type: copy the content */
+-        memcpy(abuf->data, src_abuf->data + ta->offset, abuf->byte_length);
++        if (src_abuf->source) {
++            if (len > 0 && js_sourced_read(ctx, p, 0, abuf->data, len))
++                goto fail;
++        } else {
++            memcpy(abuf->data, src_abuf->data + ta->offset, abuf->byte_length);
++        }
+     } else {
+         for(i = 0; i < len; i++) {
+             JSValue val;
+@@ -67987,7 +68282,7 @@ static JSValue js_typed_array_constructor(JSContext *ctx,
+         } else {
+             if (is_typed_array(p->class_id)) {
+                 return js_typed_array_constructor_ta(ctx, new_target, argv[0],
+-                                                     classid, p->u.array.count);
++                                                     classid, js_typed_array_count(p));
+             } else {
+                 return js_typed_array_constructor_obj(ctx, new_target, argv[0], classid);
+             }
+@@ -68211,7 +68506,7 @@ static JSValue js_dataview_getValue(JSContext *ctx,
+     JSArrayBuffer *abuf;
+     bool littleEndian, is_swap;
+     int size;
+-    uint8_t *ptr;
++    uint8_t *ptr, bytes[8];
+     uint32_t v;
+     uint64_t pos;
+ 
+@@ -68234,7 +68529,13 @@ static JSValue js_dataview_getValue(JSContext *ctx,
+     // sense because the buffer is not in fact detached, it's still there
+     if ((int64_t)ta->offset + ta->length > abuf->byte_length)
+         return JS_ThrowTypeError(ctx, "out of bound");
+-    ptr = abuf->data + ta->offset + pos;
++    if (unlikely(abuf->source)) {
++        if (abuf->source->read(ctx, abuf->opaque, ta->offset + pos, bytes, size))
++            return JS_EXCEPTION;
++        ptr = bytes;
++    } else {
++        ptr = abuf->data + ta->offset + pos;
++    }
+ 
+     switch(class_id) {
+     case JS_CLASS_INT8_ARRAY:
+@@ -68324,7 +68625,7 @@ static JSValue js_dataview_setValue(JSContext *ctx,
+     JSArrayBuffer *abuf;
+     bool littleEndian, is_swap;
+     int size;
+-    uint8_t *ptr;
++    uint8_t *ptr, bytes[8];
+     uint64_t v64;
+     uint32_t v;
+     uint64_t pos;
+@@ -68379,7 +68680,7 @@ static JSValue js_dataview_setValue(JSContext *ctx,
+     // sense because the buffer is not in fact detached, it's still there
+     if ((int64_t)ta->offset + ta->length > abuf->byte_length)
+         return JS_ThrowTypeError(ctx, "out of bound");
+-    ptr = abuf->data + ta->offset + pos;
++    ptr = unlikely(abuf->source) ? bytes : abuf->data + ta->offset + pos;
+ 
+     switch(class_id) {
+     case JS_CLASS_INT8_ARRAY:
+@@ -68410,6 +68711,9 @@ static JSValue js_dataview_setValue(JSContext *ctx,
+     default:
+         abort();
+     }
++    if (unlikely(abuf->source) &&
++        abuf->source->write(ctx, abuf->opaque, ta->offset + pos, bytes, size))
++        return JS_EXCEPTION;
+     return JS_UNDEFINED;
+ }
+ 
+@@ -68546,6 +68850,10 @@ static JSObject *js_atomics_get_buf(JSContext *ctx,
+     if (JS_ToIndex(ctx, &idx, idx_val)) {
+         return NULL;
+     }
++    if (js_sourced_buffer(p)) {
++        js_throw_sourced(ctx);
++        return NULL;
++    }
+     /* if the array buffer is detached, p->u.array.count = 0 */
+     if (idx >= p->u.array.count) {
+         JS_ThrowRangeError(ctx, "out-of-bound access");
+@@ -70550,6 +70858,10 @@ static int get_uint8array_bytes(JSContext *ctx, JSObject *p,
+         JS_ThrowTypeErrorArrayBufferOOB(ctx);
+         return -1;
+     }
++    if (js_sourced_buffer(p)) {
++        js_throw_sourced(ctx);
++        return -1;
++    }
+     *pdata = p->u.array.u.uint8_ptr;
+     *plen = p->u.array.count;
+     return 0;
+diff --git a/quickjs.h b/quickjs.h
+index 1324066..0743c2c 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1097,6 +1097,23 @@ JS_EXTERN JSValue JS_NewArrayBuffer(JSContext *ctx, uint8_t *buf, size_t len,
+                                     JSReallocArrayBufferDataFunc *realloc_func,
+                                     void *opaque, bool is_shared);
+ JS_EXTERN JSValue JS_NewArrayBufferCopy(JSContext *ctx, const uint8_t *buf, size_t len);
++/* Where the bytes of an ArrayBuffer come from that are not in memory. 'read'
++   and 'write' are called for the bytes a script uses, within the buffer's
++   length, and return 0, or -1 with an exception pending; they must not run
++   script. 'release' is called once, when the buffer is detached or freed. */
++typedef struct JSArrayBufferSource {
++    int (*read)(JSContext *ctx, void *opaque, size_t offset, uint8_t *out, size_t len);
++    int (*write)(JSContext *ctx, void *opaque, size_t offset, const uint8_t *bytes, size_t len);
++    void (*release)(JSRuntime *rt, void *opaque);
++} JSArrayBufferSource;
++/* An ArrayBuffer of 'len' bytes that 'source' reads and writes. JS_GetArrayBuffer
++   and JS_GetUint8Array throw for it, as it has no memory to point to. */
++JS_EXTERN JSValue JS_NewSourcedArrayBuffer(JSContext *ctx, size_t len,
++                                           const JSArrayBufferSource *source,
++                                           void *opaque);
++/* 'opaque' of an ArrayBuffer made with 'source', NULL for any other value. */
++JS_EXTERN void *JS_GetArrayBufferSource(JSValueConst obj,
++                                        const JSArrayBufferSource *source);
+ JS_EXTERN void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj);
+ JS_EXTERN uint8_t *JS_GetArrayBuffer(JSContext *ctx, size_t *psize, JSValueConst obj);
+ JS_EXTERN bool JS_IsArrayBuffer(JSValueConst obj);
