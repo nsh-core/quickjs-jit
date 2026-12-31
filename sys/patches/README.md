@@ -407,3 +407,87 @@ frees the key and the value, so the reference of the map is enough to keep the
 record until its successor is read. `FinalizationRegistry.unregister()` links
 the entries it removed in one direction only. It and `register()` compare
 objects and symbols as pointers, without the general SameValue.
+
+`0067-map-key-buckets.patch` fixes the defect that quickjs-ng PR #1815 by
+Gabriel Elkind (pixelpax), https://github.com/quickjs-ng/quickjs/pull/1815,
+describes: the bucket of a `Map` or `Set` key was the low bits of its hash, and
+a multiplication never moves anything into those. Heap pointers are 16-byte
+aligned, so objects and symbols used 1 bucket in 16; the double of an integer
+below 2048 has 42 zero low bits, so all of those shared one bucket.
+
+#1815 runs the hash through a finalizer. Any such hash makes maps slower whose
+keys were spread well: 1,000 daily timestamps have nearly a bucket each with the
+multiplication, and a random hash gives them collisions. Choosing the hash for a
+whole map from a sample of its chains was tried too. It fails for mixed keys: a
+few small integers between timestamps changed the hash of all of them.
+
+So nothing is mixed. From 16 buckets on, the zero bits are left out, and only for
+the keys that lose the most buckets by them:
+
+- A pointer is shifted by its alignment before the multiplication. Two pointers
+  that share a bucket now shared one before.
+- For an integer below 2 ** 16 in magnitude the multiplication starts from its
+  value. Before, it started from the same bits shifted up by 21 minus the bit
+  length, so such integers used 1 bucket in 32 or fewer. Two of them with the same
+  sign and bit length that share a bucket now shared one before. The shifts of different bit
+  lengths kept multiples of a power of two apart; above the table size every bit
+  length now adds its own offset for that.
+- All other keys keep their hash: larger integers, fractions, strings and BigInts.
+  A BigInt or a double equal to a small integer is hashed like the integer.
+
+A limit of 2 ** 17 or more loses for series that mix whole numbers and fractions:
+`a + i / 4` with keys around 2 ** 17 has regular chains with the old hash, and
+reading it was 0.81x to 0.90x. The factor of 3163 stays for small integers too.
+Without it they took buckets in another order than the larger integers of the same
+map, and 1,000,000 keys `1e6 + 3 * i` read at half the speed from cache misses.
+
+The rule depends on the key and the size of the table, not on the other keys, so
+an emptied map keeps its table as before. Below 16 buckets there is no change: such
+a table has at most 16 records, and walking those costs no more than buckets do.
+
+`map_find_record_slow` and `map_find_record_other` have a loop for each kind of key,
+and only the rest, such as ropes, calls `js_same_value_zero`. The bucket of a new
+key is computed once instead of twice in `set`, `add`, `getOrInsert` and the `Set`
+operations. `map_hash_bucket` handles strings, most doubles and, below 16 buckets,
+integers, short BigInts, objects and symbols inline and calls `map_hash_bucket_slow`
+for the rest. With the call, maps of evenly spread fractions (`a + i / 1024`) were
+0.98x to build and 0.93x in `Set.prototype.intersection`, and a map with one
+integer, object or symbol took 3% to 4% more instructions on arm64, because it has
+no chain to save time on. For the same reason `map_find_record_at` looks at the
+first record of the bucket inline and calls `map_find_record_slow` only if that one
+is another key. What needs other functions, such as comparing strings, is in
+`map_find_record_other`, because saving the registers for that cost more than a
+chain of one or two records. Whether a double is an integer is read from its bits,
+because converting it there and back cost 3% in the same maps.
+
+Before, small integers, objects and symbols shared a few buckets, so an absent key
+of another kind nearly always met an empty one. Once they are spread it meets a
+record, and reading that and the mispredicted branch cost up to 24% (a string among
+2,000 objects). So the head of a bucket notes which kinds of keys were put into it,
+in the low bits of its `prev` pointer, which are zero because records are aligned,
+and a lookup ends at once when its own kind is not there. It takes no memory and no
+instruction more than the check for an empty bucket. The bits are in `prev`, not in
+`next`, because a lookup reads `next` and would have to mask it. Kinds are per bucket,
+not per map, so that a few strings between objects do not switch it off.
+`map_link_record` and `map_unlink_record` keep the bits; `list_del` on a `hash_link`
+would lose them. With 32-bit pointers only two bits are free, and small integers
+share theirs with objects.
+
+What remains is a chain that holds both kinds: an absent daily timestamp in a map of
+2,000 keys takes 13% more cycles than before if half of the keys are timestamps and
+half are objects, and 10% if the other half are the integers `16 * i`. Reading the keys
+of these maps takes 25% and 91% fewer. Keeping objects at the end of a chain and
+ending the lookup of a number there left 4% of the 13% and nothing off the 10%, so it
+is not done.
+
+Numbers can still have long chains. When
+the records of such a chain are beyond the L2 cache the short loop alone was slower
+than the old one (0.83x with 40,000 keys), so `map_prefetch_next` fetches ahead by the
+distance between the last two records, which is constant for evenly spaced keys.
+It starts after four records: in a chain of one or two it fetched memory for
+nothing, and reading 1,000,000 daily timestamps was slower.
+
+The patch also makes a string that is still in pieces (a rope) hash like the equal
+flat string: its tag and the length of every piece went into the hash, so a `Map`
+did not find one by the other. Drop the hash part when the baseline moves to a
+quickjs-ng release that contains #1815, unless that one measures slower.

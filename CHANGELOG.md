@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Performance
+
+- `Map`, `Set`, `WeakMap` and `WeakSet` with small integers, objects or symbols as keys use their
+  whole hash table. Integers below 2,048 shared one bucket, so with 1,000 of them each lookup was
+  about 20 times slower than it is now; objects and symbols used 1 bucket in 16 (#34, after
+  quickjs-ng [#1815](https://github.com/quickjs-ng/quickjs/pull/1815) by Gabriel Elkind).
+
+### Fixed
+
+- `Map` and `Set` find a long string built by concatenation when it is looked up by an equal string
+  built another way, and the reverse. They kept two entries for the same key (#34).
+
 ## quickjs-jit 0.15.5 - 2026-12-30
 
 ### Security
