@@ -287,6 +287,24 @@ mod map_keys {
                     for (let i = 0; i < n; i += 3) byObject.delete(objects[i]);
                     for (let i = 0; i < n; i++) check("object deleted " + i, byObject.has(objects[i]) === (i % 3 !== 0));
 
+                    // A bucket notes the kinds of its keys. Unlinking a record from its
+                    // start, middle or end must not lose the others.
+                    const mixed = i => [objects[i], i, "k" + i, i + 0.5, BigInt(i), 1.7e12 + i * 86400000][i % 6];
+                    for (let gone = 0; gone < 6; gone++) {
+                        for (const backwards of [false, true]) {
+                            const m = new Map();
+                            for (let i = 0; i < 3000; i++) m.set(mixed(i), i);
+                            for (let j = 0; j < 3000; j++) {
+                                const i = backwards ? 2999 - j : j;
+                                if (i % 6 === gone) check("delete mixed " + i, m.delete(mixed(i)));
+                            }
+                            for (let i = 0; i < 3000; i++)
+                                check("mixed " + gone + " " + i, m.get(mixed(i)) === (i % 6 === gone ? undefined : i));
+                            for (let i = gone; i < 3000; i += 6) m.set(mixed(i), i);
+                            for (let i = 0; i < 3000; i++) check("mixed again " + i, m.get(mixed(i)) === i);
+                        }
+                    }
+
                     const symbols = [];
                     const bySymbol = new Map();
                     for (let i = 0; i < n; i++) {

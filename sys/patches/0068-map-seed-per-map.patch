@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index 0206842..2aab1e2 100644
+index 879d7d1..8c19298 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -758,7 +758,7 @@ struct JSContext {
@@ -47,56 +47,61 @@ index 0206842..2aab1e2 100644
      return key;
  }
  
-@@ -59259,8 +59266,7 @@ static JSValueConst map_normalize_key_const(JSContext *ctx, JSValueConst key)
+@@ -59301,8 +59308,7 @@ static inline void map_unlink_record(JSMapRecord *mr)
     less than 16 buckets has at most 16 records, and walking those costs no more
     than buckets do. The rule depends on the key and on the size of the table only,
     never on the other keys. */
--static no_inline uint32_t map_hash_bucket_slow(JSContext *ctx, JSMapState *s,
+-static no_inline uint64_t map_hash_bucket_slow(JSContext *ctx, JSMapState *s,
 -                                               JSValueConst key)
-+static no_inline uint32_t map_hash_bucket_slow(JSMapState *s, JSValueConst key)
++static no_inline uint64_t map_hash_bucket_slow(JSMapState *s, JSValueConst key)
  {
      uint32_t tag = JS_VALUE_GET_NORM_TAG(key);
-     uint32_t h;
-@@ -59333,15 +59339,14 @@ static no_inline uint32_t map_hash_bucket_slow(JSContext *ctx, JSMapState *s,
+     uint32_t h, kind = MAP_KIND_PLAIN;
+@@ -59383,7 +59389,7 @@ static no_inline uint64_t map_hash_bucket_slow(JSContext *ctx, JSMapState *s,
          h = 0;
          break;
      }
--    return (h ^ ctx->hash_seed ^ hash32(tag)) & mask;
-+    return (h ^ s->hash_seed ^ hash32(tag)) & mask;
+-    return (uint64_t)kind << 32 | ((h ^ ctx->hash_seed ^ hash32(tag)) & mask);
++    return (uint64_t)kind << 32 | ((h ^ s->hash_seed ^ hash32(tag)) & mask);
  }
  
  /* The keys of a small table, most doubles and all strings need no call but the one
-    that reads the characters. In a map with one key there is no chain to save time
+@@ -59391,8 +59397,8 @@ static no_inline uint64_t map_hash_bucket_slow(JSContext *ctx, JSMapState *s,
     on, so a second call for the bucket made it slower than before the special cases
-    above. The results are those of map_hash_bucket_slow(). */
+    above. The results are those of map_hash_bucket_slow(), with the kind of the key in
+    '*pkind'. */
 -static gc_force_inline uint32_t map_hash_bucket(JSContext *ctx, JSMapState *s,
--                                                JSValueConst key)
-+static gc_force_inline uint32_t map_hash_bucket(JSMapState *s, JSValueConst key)
+-                                                JSValueConst key, uint32_t *pkind)
++static gc_force_inline uint32_t map_hash_bucket(JSMapState *s, JSValueConst key,
++                                                uint32_t *pkind)
  {
      uint32_t tag = JS_VALUE_GET_TAG(key);
      uint32_t mask = s->hash_size - 1;
-@@ -59370,9 +59375,9 @@ static gc_force_inline uint32_t map_hash_bucket(JSContext *ctx, JSMapState *s,
+@@ -59427,12 +59433,12 @@ static gc_force_inline uint32_t map_hash_bucket(JSContext *ctx, JSMapState *s,
          tag = JS_TAG_FLOAT64;
      } else {
      slow:
--        return map_hash_bucket_slow(ctx, s, key);
-+        return map_hash_bucket_slow(s, key);
+-        r = map_hash_bucket_slow(ctx, s, key);
++        r = map_hash_bucket_slow(s, key);
+         *pkind = r >> 32;
+         return r;
      }
+     *pkind = MAP_KIND_PLAIN;
 -    return (h ^ ctx->hash_seed ^ hash32(tag)) & mask;
 +    return (h ^ s->hash_seed ^ hash32(tag)) & mask;
  }
  
  /* Out of line, because js_strict_eq2() needs a large stack frame. */
-@@ -59556,7 +59561,7 @@ static no_inline JSMapRecord *map_find_record_slow(JSContext *ctx,
+@@ -59617,7 +59623,7 @@ static no_inline JSMapRecord *map_find_record_slow(JSContext *ctx,
      return NULL;
  }
  
--/* 'h' is map_hash_bucket(ctx, s, key). Most lookups end at an empty bucket or at the
-+/* 'h' is map_hash_bucket(s, key). Most lookups end at an empty bucket or at the
-    first record, and need no call then. */
+-/* 'h' and 'kind' are those of map_hash_bucket(ctx, s, key). Most lookups end at a bucket
++/* 'h' and 'kind' are those of map_hash_bucket(s, key). Most lookups end at a bucket
+    without that kind of key or at the first record, and need no call then. */
  static gc_force_inline JSMapRecord *map_find_record_at(JSContext *ctx, JSMapState *s,
-                                                        JSValueConst key, uint32_t h)
-@@ -59573,15 +59578,20 @@ static gc_force_inline JSMapRecord *map_find_record_at(JSContext *ctx, JSMapStat
+                                                        JSValueConst key, uint32_t h,
+@@ -59636,15 +59642,20 @@ static gc_force_inline JSMapRecord *map_find_record_at(JSContext *ctx, JSMapStat
      u1.d = JS_VALUE_GET_FLOAT64(mr->key);
      if (u.u64 == u1.u64 && JS_VALUE_GET_TAG(key) == JS_VALUE_GET_TAG(mr->key))
          return mr;
@@ -106,106 +111,106 @@ index 0206842..2aab1e2 100644
 +        if (el->next == head && JS_VALUE_GET_TAG(mr->key) == JS_TAG_STRING)
 +            return js_string_eq(JS_VALUE_GET_STRING(mr->key),
 +                                JS_VALUE_GET_STRING(key)) ? mr : NULL;
-         return map_find_record_other(ctx, head, key);
+         return map_find_record_other(ctx, head, el, key);
 +    }
-     return map_find_record_slow(ctx, head, key);
+     return map_find_record_slow(ctx, head, el, key);
  }
  
  static JSMapRecord *map_find_record(JSContext *ctx, JSMapState *s,
                                      JSValueConst key)
  {
--    return map_find_record_at(ctx, s, key, map_hash_bucket(ctx, s, key));
-+    return map_find_record_at(ctx, s, key, map_hash_bucket(s, key));
+-    uint32_t kind, h = map_hash_bucket(ctx, s, key, &kind);
++    uint32_t kind, h = map_hash_bucket(s, key, &kind);
+     return map_find_record_at(ctx, s, key, h, kind);
  }
  
- static void map_hash_resize(JSContext *ctx, JSMapState *s)
-@@ -59607,7 +59617,7 @@ static void map_hash_resize(JSContext *ctx, JSMapState *s)
+@@ -59671,7 +59682,7 @@ static void map_hash_resize(JSContext *ctx, JSMapState *s)
      list_for_each(el, &s->records) {
          mr = list_entry(el, JSMapRecord, link);
          if (!mr->empty) {
--            h = map_hash_bucket(ctx, s, mr->key);
-+            h = map_hash_bucket(s, mr->key);
-             list_add_tail(&mr->hash_link, &new_hash_table[h]);
+-            h = map_hash_bucket(ctx, s, mr->key, &kind);
++            h = map_hash_bucket(s, mr->key, &kind);
+             map_link_record(mr, &new_hash_table[h], kind);
          }
      }
-@@ -59635,7 +59645,7 @@ static JSWeakRefRecord **get_first_weak_ref(JSValueConst key)
+@@ -59699,7 +59710,7 @@ static JSWeakRefRecord **get_first_weak_ref(JSValueConst key)
          return NULL; // pacify compiler
  }
  
--/* 'h' is map_hash_bucket(ctx, s, key) */
-+/* 'h' is map_hash_bucket(s, key) */
+-/* 'h' and 'kind' are those of map_hash_bucket(ctx, s, key) */
++/* 'h' and 'kind' are those of map_hash_bucket(s, key) */
  static JSMapRecord *map_add_record_at(JSContext *ctx, JSMapState *s,
-                                       JSValueConst key, uint32_t h)
+                                       JSValueConst key, uint32_t h, uint32_t kind)
  {
-@@ -59672,7 +59682,7 @@ static JSMapRecord *map_add_record_at(JSContext *ctx, JSMapState *s,
- static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
+@@ -59738,7 +59749,7 @@ static JSMapRecord *map_add_record_at(JSContext *ctx, JSMapState *s,
+ static no_inline JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
                                     JSValueConst key)
  {
--    return map_add_record_at(ctx, s, key, map_hash_bucket(ctx, s, key));
-+    return map_add_record_at(ctx, s, key, map_hash_bucket(s, key));
+-    uint32_t kind, h = map_hash_bucket(ctx, s, key, &kind);
++    uint32_t kind, h = map_hash_bucket(s, key, &kind);
+     return map_add_record_at(ctx, s, key, h, kind);
  }
  
- /* Remove the weak reference from the object weak
-@@ -59747,7 +59757,7 @@ static JSValue js_map_set(JSContext *ctx, JSValueConst this_val,
+@@ -59814,7 +59825,7 @@ static JSValue js_map_set(JSContext *ctx, JSValueConst this_val,
          value = JS_UNDEFINED;
      else
          value = argv[1];
--    h = map_hash_bucket(ctx, s, key);
-+    h = map_hash_bucket(s, key);
-     mr = map_find_record_at(ctx, s, key, h);
+-    h = map_hash_bucket(ctx, s, key, &kind);
++    h = map_hash_bucket(s, key, &kind);
+     mr = map_find_record_at(ctx, s, key, h, kind);
      if (mr) {
          JS_FreeValue(ctx, mr->value);
-@@ -59795,7 +59805,7 @@ static JSValue js_map_getOrInsert(JSContext *ctx, JSValueConst this_val,
+@@ -59862,7 +59873,7 @@ static JSValue js_map_getOrInsert(JSContext *ctx, JSValueConst this_val,
      key = map_normalize_key_const(ctx, argv[0]);
      if (s->is_weak && !is_valid_weakref_target(key))
          return JS_ThrowTypeError(ctx, "invalid value used as WeakMap key");
--    h = map_hash_bucket(ctx, s, key);
-+    h = map_hash_bucket(s, key);
-     mr = map_find_record_at(ctx, s, key, h);
+-    h = map_hash_bucket(ctx, s, key, &kind);
++    h = map_hash_bucket(s, key, &kind);
+     mr = map_find_record_at(ctx, s, key, h, kind);
      if (!mr) {
          if (computed) {
-@@ -59803,7 +59813,7 @@ static JSValue js_map_getOrInsert(JSContext *ctx, JSValueConst this_val,
+@@ -59870,7 +59881,7 @@ static JSValue js_map_getOrInsert(JSContext *ctx, JSValueConst this_val,
              if (JS_IsException(value))
                  return JS_EXCEPTION;
              /* the callback may have changed the map */
--            h = map_hash_bucket(ctx, s, key);
-+            h = map_hash_bucket(s, key);
-             mr = map_find_record_at(ctx, s, key, h);
+-            h = map_hash_bucket(ctx, s, key, &kind);
++            h = map_hash_bucket(s, key, &kind);
+             mr = map_find_record_at(ctx, s, key, h, kind);
              if (mr)
                  map_delete_record(ctx->rt, s, mr);
-@@ -60578,7 +60588,7 @@ static JSValue js_set_intersection(JSContext *ctx, JSValueConst this_val,
+@@ -60645,7 +60656,7 @@ static JSValue js_set_intersection(JSContext *ctx, JSValueConst this_val,
                  JS_FreeValue(ctx, item);
                  continue;
              }
--            h = map_hash_bucket(ctx, t, item);
-+            h = map_hash_bucket(t, item);
-             if (map_find_record_at(ctx, t, item, h)) {
+-            h = map_hash_bucket(ctx, t, item, &kind);
++            h = map_hash_bucket(t, item, &kind);
+             if (map_find_record_at(ctx, t, item, h, kind)) {
                  JS_FreeValue(ctx, item); // no duplicates
-             } else if ((mr = map_add_record_at(ctx, t, item, h))) {
-@@ -60607,7 +60617,7 @@ static JSValue js_set_intersection(JSContext *ctx, JSValueConst this_val,
+             } else if ((mr = map_add_record_at(ctx, t, item, h, kind))) {
+@@ -60674,7 +60685,7 @@ static JSValue js_set_intersection(JSContext *ctx, JSValueConst this_val,
              ok = JS_ToBoolFree(ctx, rv); // returns -1 if rv is JS_EXCEPTION
              if (ok > 0) {
                  item = map_normalize_key(ctx, item);
--                h = map_hash_bucket(ctx, t, item);
-+                h = map_hash_bucket(t, item);
-                 if (map_find_record_at(ctx, t, item, h)) {
+-                h = map_hash_bucket(ctx, t, item, &kind);
++                h = map_hash_bucket(t, item, &kind);
+                 if (map_find_record_at(ctx, t, item, h, kind)) {
                      JS_FreeValue(ctx, item); // no duplicates
-                 } else if ((mr = map_add_record_at(ctx, t, item, h))) {
-@@ -60698,7 +60708,7 @@ static JSValue js_set_difference(JSContext *ctx, JSValueConst this_val,
+                 } else if ((mr = map_add_record_at(ctx, t, item, h, kind))) {
+@@ -60765,7 +60776,7 @@ static JSValue js_set_difference(JSContext *ctx, JSValueConst this_val,
              ok = JS_ToBoolFree(ctx, rv); // returns -1 if rv is JS_EXCEPTION
              if (ok == 0) {
                  item = map_normalize_key(ctx, item);
--                h = map_hash_bucket(ctx, t, item);
-+                h = map_hash_bucket(t, item);
-                 if (map_find_record_at(ctx, t, item, h)) {
+-                h = map_hash_bucket(ctx, t, item, &kind);
++                h = map_hash_bucket(t, item, &kind);
+                 if (map_find_record_at(ctx, t, item, h, kind)) {
                      JS_FreeValue(ctx, item); // no duplicates
-                 } else if ((mr = map_add_record_at(ctx, t, item, h))) {
-@@ -60786,7 +60796,7 @@ static JSValue js_set_symmetricDifference(JSContext *ctx, JSValueConst this_val,
+                 } else if ((mr = map_add_record_at(ctx, t, item, h, kind))) {
+@@ -60853,7 +60864,7 @@ static JSValue js_set_symmetricDifference(JSContext *ctx, JSValueConst this_val,
          //   mutating iterator erased it
          item = map_normalize_key(ctx, item);
          present = (NULL != map_find_record(ctx, s, item));
--        h = map_hash_bucket(ctx, t, item);
-+        h = map_hash_bucket(t, item);
-         mr = map_find_record_at(ctx, t, item, h);
+-        h = map_hash_bucket(ctx, t, item, &kind);
++        h = map_hash_bucket(t, item, &kind);
+         mr = map_find_record_at(ctx, t, item, h, kind);
          if (present) {
              if (mr)

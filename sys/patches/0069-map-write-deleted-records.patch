@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index 2aab1e2..c662359 100644
+index 8c19298..92ef1dc 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -44097,9 +44097,32 @@ static void bc_put_leb128(BCWriterState *s, uint32_t v)
@@ -151,7 +151,7 @@ index 2aab1e2..c662359 100644
          goto fail;
      js_object_list_end(ctx, &s->object_list);
      js_free(ctx, s->atom_to_idx);
-@@ -60269,8 +60302,36 @@ static JSValue js_map_read(BCReaderState *s, int magic)
+@@ -60337,8 +60370,36 @@ static JSValue js_map_read(BCReaderState *s, int magic)
      return JS_EXCEPTION;
  }
  
@@ -190,7 +190,7 @@ index 2aab1e2..c662359 100644
  {
      struct list_head *el;
      JSMapRecord *mr;
-@@ -60279,11 +60340,14 @@ static int js_map_write(BCWriterState *s, struct JSMapState *map_state,
+@@ -60347,11 +60408,14 @@ static int js_map_write(BCWriterState *s, struct JSMapState *map_state,
      if (map_state) {
          list_for_each(el, &map_state->records) {
              mr = list_entry(el, JSMapRecord, link);
