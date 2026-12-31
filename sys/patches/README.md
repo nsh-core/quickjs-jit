@@ -460,9 +460,25 @@ is another key. What needs other functions, such as comparing strings, is in
 chain of one or two records. Whether a double is an integer is read from its bits,
 because converting it there and back cost 3% in the same maps.
 
-A lookup of a key that is absent can be slower than before for small integers and
-BigInts (0.85x to 0.95x). They all shared a few buckets, so other keys nearly always
-met an empty one. Any hash that spreads the keys has this cost.
+Before, small integers, objects and symbols shared a few buckets, so an absent key
+of another kind nearly always met an empty one. Once they are spread it meets a
+record, and reading that and the mispredicted branch cost up to 24% (a string among
+2,000 objects). So the head of a bucket notes which kinds of keys were put into it,
+in the low bits of its `prev` pointer, which are zero because records are aligned,
+and a lookup ends at once when its own kind is not there. It takes no memory and no
+instruction more than the check for an empty bucket. The bits are in `prev`, not in
+`next`, because a lookup reads `next` and would have to mask it. Kinds are per bucket,
+not per map, so that a few strings between objects do not switch it off.
+`map_link_record` and `map_unlink_record` keep the bits; `list_del` on a `hash_link`
+would lose them. With 32-bit pointers only two bits are free, and small integers
+share theirs with objects.
+
+What remains is a chain that holds both kinds: an absent daily timestamp in a map of
+2,000 keys takes 13% more cycles than before if half of the keys are timestamps and
+half are objects, and 10% if the other half are the integers `16 * i`. Reading the keys
+of these maps takes 25% and 91% fewer. Keeping objects at the end of a chain and
+ending the lookup of a number there left 4% of the 13% and nothing off the 10%, so it
+is not done.
 
 Numbers can still have long chains. When
 the records of such a chain are beyond the L2 cache the short loop alone was slower
