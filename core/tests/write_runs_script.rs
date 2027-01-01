@@ -181,6 +181,10 @@ fn object_changed_while_it_is_written() {
             "for (let i = 0; i < 9; i++) value['k' + i] = i;
              for (let i = 0; i < 9; i++) delete value['k' + i];
              delete value.b; value.d = 4",
+            // As many deleted ones as before, too.
+            "for (let i = 0; i < 8; i++) value['k' + i] = i;
+             for (let i = 0; i < 7; i++) delete value['k' + i];
+             delete value.b",
             "Object.defineProperty(value, 'c', { get() { return 5 } })",
         ] {
             check(
@@ -202,10 +206,109 @@ fn object_changed_while_it_is_written() {
 
 #[test]
 fn object_frozen_while_it_is_written() {
+    for own_shape in ["", "delete value.gone;"] {
+        check(
+            &format!(
+                "value = {{ a: [, 1], b: 2, gone: 0 }}; {own_shape} value.gone = 3;
+                 onHole(() => {{ Object.freeze(value); churn(); return 0 }})"
+            ),
+            "copy",
+            r#"{"a":[0,1],"b":2,"gone":3}"#,
+        );
+    }
+}
+
+/// Many properties that each run a getter: a change is found wherever it is, also in an object
+/// with a shape of its own.
+#[test]
+fn many_properties_that_run_script() {
+    for own_shape in ["", "delete value.gone;"] {
+        let object = format!(
+            "value = {{ gone: 0 }}; for (let i = 0; i < 2000; i++) value['k' + i] = [, i];
+             {own_shape} delete value.gone; var n = 0;"
+        );
+        check(
+            &format!("{object} onHole(() => n++)"),
+            "[Object.keys(copy).length, copy.k0, copy.k1999]",
+            "[2000,[0,0],[1999,1999]]",
+        );
+        // The writer is done with this one.
+        check(
+            &format!(
+                "{object} onHole(() => {{
+                     if (n == 1000) Object.defineProperty(value, 'k0', {{ enumerable: false }});
+                     return n++;
+                 }})"
+            ),
+            "[Object.keys(copy).length, copy.k0, copy.k1999]",
+            "[2000,[0,0],[1999,1999]]",
+        );
+        // Found where the writer comes to it, or at the end.
+        for change in [
+            "delete value.k0",
+            "delete value.k1999",
+            "value.late = 1",
+            "Object.defineProperty(value, 'k1999', { enumerable: false })",
+            "Object.defineProperty(value, 'k1999', { get() { return 1 } })",
+        ] {
+            check(
+                &format!("{object} onHole(() => {{ if (n++ == 1000) {{ {change} }} return 0 }})"),
+                "copy",
+                OBJECT_CHANGED,
+            );
+        }
+    }
+}
+
+/// The writer stops, although each getter adds another property that runs one.
+#[test]
+fn getter_that_always_adds_a_property() {
+    for own_shape in ["", "delete value.gone;"] {
+        check(
+            &format!(
+                "value = {{ gone: 0, a: [, 1] }}; {own_shape} var n = 0;
+                 onHole(() => {{ value['k' + n++] = [, 1]; return 0 }})"
+            ),
+            "copy",
+            OBJECT_CHANGED,
+        );
+    }
+}
+
+/// Objects that only the writer and a getter knew are freed as soon as they are written.
+#[test]
+fn objects_from_getters_are_freed_while_writing() {
+    with_context(|ctx| {
+        let shown = copy(
+            &ctx,
+            "value = []; var refs = {};
+             for (let i = 0; i < 100; i++) Object.defineProperty(value, i, { get() {
+                 const row = { a: [, i] };
+                 refs['row' + i] = new WeakRef(row);
+                 return row;
+             } });
+             onHole(() => 0)",
+            "[copy.length, copy[99], Object.values(refs).filter(ref => ref.deref()).length]",
+            0,
+            0,
+        );
+        assert_eq!(shown, r#"[100,{"a":[0,99]},0]"#);
+    });
+}
+
+/// A getter that removes itself is still the one that was called.
+#[test]
+fn getter_that_removes_itself() {
     check(
-        "value = { a: [, 1], b: 2 }; onHole(() => { Object.freeze(value); churn(); return 0 })",
+        "value = [[, 1], [, 2]];
+         onHole(function () { delete Array.prototype[0]; churn(); return this.length })",
         "copy",
-        r#"{"a":[0,1],"b":2}"#,
+        "[[2,1],[null,2]]",
+    );
+    check(
+        "value = [, 1]; Object.defineProperty(Array.prototype, 0, { set() {}, configurable: true })",
+        "copy",
+        "[null,1]",
     );
 }
 

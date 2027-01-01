@@ -411,25 +411,36 @@ objects and symbols as pointers, without the general SameValue.
 `0067-write-keeps-values.patch` makes `JS_WriteObject` write a consistent copy when a
 getter changes the value meanwhile. Reading an element of an array can call a getter, of
 the array itself or, for a hole, of `Array.prototype`, and the getter can change what is
-being written. The writer now takes references to all that it still needs before it
-calls one: the arrays, objects and collections around the element, the current entry,
-and the objects, names and `SharedArrayBuffer`s it wrote before. After a getter ran, an
-object must have the same properties as when the writer started on it, and a `Map` or
-`Set` as many entries as announced; if not, the write throws a `TypeError`. Changed
-values are fine. The writer throws its own errors only when it is done, because
-`Error.prepareStackTrace` is script too. It also throws when its buffer cannot grow.
+being written. Before it calls one, the writer takes references to all that it still
+needs: the arrays, objects and collections around the element, the current entry, and the
+names and `SharedArrayBuffer`s it wrote before, and with references between objects the
+objects too. It drops the reference to an array, object or collection as soon as that is
+written, so objects that only a getter made do not add up. The writer throws its own
+errors only when it is done, because `Error.prepareStackTrace` is script too. It also
+throws when it runs out of memory.
+
+The write throws a `TypeError` if a getter added or removed properties of an object that
+is being written, or made an accessor of one that was still to come, or if a `Map` or
+`Set` does not have as many entries as announced. Changed values are fine, and so is a
+frozen object. This check takes the same time for any number of properties. A shape that
+objects share is copied before it changes, so it is enough to keep a reference and to
+compare the pointer; the properties are compared once if it is another one. A shape that
+changes in place, for example after a `delete`, is known by its number of properties, its
+number of deleted ones, and how often its properties were packed, which `JSShape.hash`
+counts while the shape is not in the hash table: until they are packed again, both
+numbers only grow.
 
 A record that was deleted while an iterator or the writer holds it stays in the list of
 the collection but is not in its count, so the writer skips it.
 
 A value without such a getter takes no references. Only an object can lead to a getter,
 so entries and properties without one skip the bookkeeping, and array elements that need
-no getter are read directly. Three changes keep the checks from making a write slower:
-numbers, strings and booleans are written without a call for each; a tag with its length,
-and a short string, are written with one store of the buffer size, because on arm64 each
-byte otherwise waits for the store before it; and the header is written at the start of
-the buffer, so that only a value with property names or symbols needs a second one. The
+no getter are read directly. A getter that this lookup finds is called without a second
+lookup. These changes keep the checks from making a write slower: numbers, strings and
+booleans are written without a call for each; a tag with its length, a short string and
+the number of a name are written with one store of the buffer size, because on arm64 each
+byte otherwise waits for the store before it; an object, array or collection needs one
+stack frame for each level, not two; and the header is written at the start of the
+buffer, so that only a value with property names or symbols needs a second one. The
 buffer starts at 28 bytes, a size that growing from one byte reaches as well, so a large
-value peaks no higher. The bytes are the same. Some helpers are not inlined, to keep the
-stack of each nested level small: with clang it needs no more than before, with gcc on
-x86_64 176 bytes instead of 144. Reading the value back takes 352 or more.
+value peaks no higher. The bytes are the same.
