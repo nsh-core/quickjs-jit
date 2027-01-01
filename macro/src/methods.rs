@@ -1,5 +1,4 @@
-use std::collections::HashMap;
-
+use indexmap::IndexMap;
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::{
@@ -131,7 +130,8 @@ pub(crate) fn expand(options: OptionList<ImplOption>, item: ItemImpl) -> Result<
     let prefix = config.prefix.unwrap_or_else(|| BASE_PREFIX.to_string());
     let crate_name = format_ident!("{}", config.crate_.map(Ok).unwrap_or_else(crate_ident)?);
 
-    let mut accessors = HashMap::new();
+    // Keeps the order of the source, so the same input expands to the same code.
+    let mut accessors = IndexMap::new();
     let mut functions = Vec::new();
     let mut props = Vec::new();
     let mut constructor: Option<Method> = None;
@@ -302,4 +302,40 @@ pub(crate) fn expand(options: OptionList<ImplOption>, item: ItemImpl) -> Result<
     };
 
     Ok(res)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn accessors_keep_the_source_order() {
+        let options = syn::parse_str(r#"crate = "rquickjs""#).unwrap();
+        let item = syn::parse_quote! {
+            impl Order {
+                #[qjs(get)]
+                fn h(&self) -> u32 { 1 }
+                #[qjs(get)]
+                fn c(&self) -> u32 { 2 }
+                #[qjs(get)]
+                fn f(&self) -> u32 { 3 }
+                #[qjs(get)]
+                fn a(&self) -> u32 { 4 }
+                #[qjs(get)]
+                fn g(&self) -> u32 { 5 }
+                #[qjs(get)]
+                fn b(&self) -> u32 { 6 }
+                #[qjs(set, rename = "h")]
+                fn set_h(&self, _value: u32) {}
+            }
+        };
+        let code = expand(options, item).unwrap().to_string();
+
+        let order: String = code
+            .split("_proto . prop (\"")
+            .skip(1)
+            .filter_map(|x| x.chars().next())
+            .collect();
+        assert_eq!(order, "hcfagb", "{code}");
+    }
 }

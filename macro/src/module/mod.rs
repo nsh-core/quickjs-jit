@@ -1,9 +1,8 @@
-use std::collections::{hash_map::Entry, HashMap};
-
 use crate::{
     attrs::{take_attributes, OptionList},
     class::Class,
 };
+use indexmap::{map::Entry, IndexMap};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 use syn::{spanned::Spanned, Attribute, Error, ItemFn, ItemMod, Result, UseTree};
@@ -17,7 +16,8 @@ pub(crate) use config::*;
 pub(crate) struct JsModule {
     pub config: ModuleConfig,
     pub name: Ident,
-    pub declaration: HashMap<String, (Span, TokenStream)>,
+    /// Keeps the order of insertion, so the same input expands to the same code.
+    pub declaration: IndexMap<String, (Span, TokenStream)>,
 }
 
 impl JsModule {
@@ -25,7 +25,7 @@ impl JsModule {
         JsModule {
             config,
             name: item.ident.clone(),
-            declaration: HashMap::new(),
+            declaration: IndexMap::new(),
         }
     }
 
@@ -456,4 +456,36 @@ pub(crate) fn expand(options: OptionList<ModuleOption>, mut item: ItemMod) -> Re
         #item
     };
     Ok(res)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn exports_keep_the_source_order() {
+        let options = syn::parse_str(r#"crate = "rquickjs""#).unwrap();
+        let item = syn::parse_quote! {
+            mod order {
+                pub const H: u32 = 1;
+                pub const C: u32 = 2;
+                pub const F: u32 = 3;
+                pub const A: u32 = 4;
+                pub const G: u32 = 5;
+                pub const B: u32 = 6;
+                pub const E: u32 = 7;
+                pub const D: u32 = 8;
+            }
+        };
+        let code = expand(options, item).unwrap().to_string();
+
+        for call in ["_declare . declare (\"", "_exports . export (\""] {
+            let order: String = code
+                .split(call)
+                .skip(1)
+                .filter_map(|x| x.chars().next())
+                .collect();
+            assert_eq!(order, "HCFAGBED", "{call}");
+        }
+    }
 }
