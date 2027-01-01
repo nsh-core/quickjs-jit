@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- `JS_WriteObject` keeps its copy consistent when a getter for an array element changes the value
+  that is being written. If properties of an object were added or removed, or the number of entries
+  of a `Map` or `Set` changed meanwhile, it throws a `TypeError` (#86).
+- `JS_WriteObject` leaves the deleted entries of a `Map` or `Set` out while an iterator stands on
+  them, so that the number of entries it writes is right (#86).
+- `JS_WriteObject` throws "out of memory" when it runs out of memory (#86).
+
 ## quickjs-jit 0.15.5 - 2026-12-30
 
 ### Security
