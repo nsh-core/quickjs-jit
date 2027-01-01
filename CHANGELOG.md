@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- stdlib: an optional argument of a `Buffer` method given as `undefined` counts as left out, as in Node.js.
+  It threw "Error converting from js 'undefined'". `buffer.copy` is not changed.
+
 ## quickjs-jit 0.15.5 - 2026-12-30
 
 ### Security

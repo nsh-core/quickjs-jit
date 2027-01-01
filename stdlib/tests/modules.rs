@@ -298,3 +298,52 @@ async fn hostile_arguments_throw() {
         "#).unwrap().into_future::<()>().await.catch(&ctx).unwrap();
     }).await;
 }
+
+/// An optional argument given as `undefined` is one left out; `null` is still refused.
+#[test]
+fn buffer_methods_take_undefined_as_an_omitted_argument() {
+    evaluate(
+        r#"
+        const same = (what, got, expected) => {
+            if (String(got) !== String(expected)) throw Error(`${what}: ${got}, not ${expected}`);
+        };
+        const throws = (what, f) => {
+            let value;
+            try { value = f(); } catch { return; }
+            throw Error(`${what} returned ${value}`);
+        };
+        const bytes = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+
+        same('concat', Buffer.concat([bytes, bytes], undefined).length, 16);
+        same('concat to 3', Buffer.concat([bytes, bytes], 3), bytes.subarray(0, 3));
+        same('subarray', bytes.subarray(undefined, undefined).length, 8);
+        same('subarray start', bytes.subarray(undefined, 2).join(), '1,2');
+        same('subarray end', bytes.subarray(6, undefined).join(), '7,8');
+        same('alloc', Buffer.alloc(2, 'a', undefined), 'aa');
+        same('alloc fill', Buffer.alloc(2, undefined, undefined).join(), '0,0');
+        same('byteLength', Buffer.byteLength('hi', undefined), 2);
+        same('from', Buffer.from(bytes.buffer, 1, undefined).length, 7);
+        same('from offset', Buffer.from(bytes.buffer, undefined, 3).length, 3);
+        same('toString', Buffer.from('abcd').toString(undefined, 1, undefined), 'bcd');
+
+        let methods = 0;
+        for (const name of Object.getOwnPropertyNames(Buffer.prototype)) {
+            if (/^read(?!BigU)/.test(name)) {
+                same(name, bytes[name](undefined), bytes[name]());
+                throws(`${name}(null)`, () => bytes[name](null));
+                methods++;
+            } else if (/^write(?!BigU)./.test(name)) {
+                const value = name.includes('Big') ? 1n : /Float|Double/.test(name) ? 1.5 : 1;
+                const got = Buffer.alloc(8), expected = Buffer.alloc(8);
+                same(name, got[name](value, undefined), expected[name](value));
+                same(name, got.join(), expected.join());
+                methods++;
+            }
+        }
+        if (methods < 20) throw Error(`only ${methods} methods`);
+
+        throws('concat null', () => Buffer.concat([bytes], null));
+        throws('subarray null', () => bytes.subarray(null));
+        "#,
+    );
+}

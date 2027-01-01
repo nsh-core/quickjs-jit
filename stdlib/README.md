@@ -55,6 +55,7 @@ Local patches (listed in `UPSTREAM.json`):
 - `Buffer.from`, `buffer.copy` and the zlib functions borrow their input's bytes only after they have run the
   getters they read, `Buffer.read*` rejects every offset past the end, and a JWK's `alg` may be any
   string.
+- An optional argument of a `Buffer` method given as `undefined` counts as left out, except in `buffer.copy`.
 - zstd is optional; signals have a fallback off Unix and Windows (WebAssembly).
 
 The LLRT code is licensed under the Apache License 2.0 (`LICENSE-APACHE`, `NOTICE`).
