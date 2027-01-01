@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- `quickjs-jit-macro`: `#[module]` and `#[methods]` generate module exports and accessors in a fixed
+  order that follows the source. It changed with every compiler run, so the same source did not
+  expand to the same code (longbridge/nsh#9576).
+
 ## quickjs-jit 0.15.5 - 2026-12-30
 
 ### Security
