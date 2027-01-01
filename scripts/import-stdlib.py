@@ -110,6 +110,28 @@ SOURCE_PATCHES = {
     # (JS_NewArrayBufferCopy) instead of Rust's global allocator, and Buffer.alloc*
     # fill it in place instead of building a Rust Vec of the full size first.
     "modules/llrt_buffer/src/buffer.rs": [
+        # An optional argument given as `undefined` is one left out, as everywhere in JS.
+        ("    function::{Constructor, Opt},\n", "    function::{Constructor, FromParam, ParamRequirement, ParamsAccessor},\n"),
+        ("    Array, ArrayBuffer, Ctx, Exception, Function, IntoJs, JsLifetime, Object, Result, TypedArray,\n"
+         "    Value,\n};\n",
+         "    Array, ArrayBuffer, Ctx, Error, Exception, FromJs, Function, IntoJs, JsLifetime, Object,\n"
+         "    Result, TypedArray, Value,\n};\n\n"
+         "/// An optional argument. `undefined` counts as left out, which `rquickjs`'s own `Opt` converts.\n"
+         "struct Opt<T>(Option<T>);\n\n"
+         "impl<'js, T: FromJs<'js>> FromParam<'js> for Opt<T> {\n"
+         "    fn param_requirement() -> ParamRequirement {\n"
+         "        ParamRequirement::optional()\n    }\n\n"
+         "    fn from_param<'a>(params: &mut ParamsAccessor<'a, 'js>) -> Result<Self> {\n"
+         "        if params.is_empty() {\n            return Ok(Opt(None));\n        }\n"
+         "        let arg = params.arg();\n"
+         "        match T::from_js(params.ctx(), arg) {\n"
+         "            Ok(value) => Ok(Opt(Some(value))),\n"
+         "            // Looked at last, so that the other arguments do not pay for it.\n"
+         "            Err(Error::FromJs {\n                from: \"undefined\", ..\n            }) => Ok(Opt(None)),\n"
+         "            Err(error) => Err(error),\n        }\n    }\n}\n"),
+        ("    let start_index = start.map_or(", "    let start_index = start.0.map_or("),
+        ("    let end_index = end.map_or(", "    let end_index = end.0.map_or("),
+        ("Encoder::from_optional_str(encoding.as_deref())", "Encoder::from_optional_str(encoding.0.as_deref())"),
         ("use std::{mem::MaybeUninit, slice};", "use std::{ptr, slice};"),
         ("impl<'js> IntoJs<'js> for Buffer {\n    fn into_js(self, ctx: &Ctx<'js>) -> Result<Value<'js>> {\n"
          "        let array_buffer = ArrayBuffer::new(ctx.clone(), self.0)?;\n",

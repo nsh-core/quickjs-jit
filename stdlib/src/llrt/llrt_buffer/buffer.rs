@@ -15,11 +15,35 @@ use crate::utils::{
 };
 use rquickjs::{
     atom::PredefinedAtom,
-    function::{Constructor, Opt},
+    function::{Constructor, FromParam, ParamRequirement, ParamsAccessor},
     prelude::{Func, Rest, This},
-    Array, ArrayBuffer, Ctx, Exception, Function, IntoJs, JsLifetime, Object, Result, TypedArray,
-    Value,
+    Array, ArrayBuffer, Ctx, Error, Exception, FromJs, Function, IntoJs, JsLifetime, Object,
+    Result, TypedArray, Value,
 };
+
+/// An optional argument. `undefined` counts as left out, which `rquickjs`'s own `Opt` converts.
+struct Opt<T>(Option<T>);
+
+impl<'js, T: FromJs<'js>> FromParam<'js> for Opt<T> {
+    fn param_requirement() -> ParamRequirement {
+        ParamRequirement::optional()
+    }
+
+    fn from_param<'a>(params: &mut ParamsAccessor<'a, 'js>) -> Result<Self> {
+        if params.is_empty() {
+            return Ok(Opt(None));
+        }
+        let arg = params.arg();
+        match T::from_js(params.ctx(), arg) {
+            Ok(value) => Ok(Opt(Some(value))),
+            // Looked at last, so that the other arguments do not pay for it.
+            Err(Error::FromJs {
+                from: "undefined", ..
+            }) => Ok(Opt(None)),
+            Err(error) => Err(error),
+        }
+    }
+}
 
 #[derive(JsLifetime)]
 pub struct BufferPrimordials<'js> {
@@ -428,7 +452,7 @@ fn subarray<'js>(
     let view_offset = this.0.get::<_, isize>("byteOffset")?;
     let view_length = this.0.get::<_, isize>("byteLength")?;
 
-    let start_index = start.map_or(0, |s| {
+    let start_index = start.0.map_or(0, |s| {
         if s < 0 {
             (view_length + s).max(0)
         } else {
@@ -436,7 +460,7 @@ fn subarray<'js>(
         }
     });
 
-    let end_index = end.map_or(view_length, |e| {
+    let end_index = end.0.map_or(view_length, |e| {
         if e < 0 {
             (view_length + e).max(0)
         } else {
@@ -472,7 +496,7 @@ fn to_string(
         .min(bytes.len());
     let bytes = &bytes[start..end];
 
-    let encoder = Encoder::from_optional_str(encoding.as_deref()).or_throw(&ctx)?;
+    let encoder = Encoder::from_optional_str(encoding.0.as_deref()).or_throw(&ctx)?;
     encoder.encode_to_string(bytes, true).or_throw(&ctx)
 }
 
