@@ -2,7 +2,7 @@
 //!
 //! The writer reads array elements, so a hole can call a getter of `Array.prototype`, and an
 //! element can be a getter itself. Such a getter can change what is being written. The copy must
-//! then be one the reader understands, or the write must throw (sys patch `0070`).
+//! then be one the reader understands, or the write must throw (sys patch `0067`).
 
 use rquickjs_core::{qjs, CatchResultExt, Context, Ctx, Runtime, Value};
 

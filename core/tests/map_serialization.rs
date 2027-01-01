@@ -1,7 +1,7 @@
 //! `JS_WriteObject` and `JS_ReadObject` round trips of a `Map` or `Set` with deleted entries.
 //!
 //! An iterator keeps the record it stands on after the entry is deleted. The writer must leave such
-//! records out, as the entry count in front of them does (sys patch `0069`).
+//! records out, as the entry count in front of them does (sys patch `0067`).
 
 use rquickjs_core::{qjs, CatchResultExt, Context, Ctx, Runtime, Value};
 

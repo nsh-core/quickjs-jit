@@ -408,129 +408,7 @@ record until its successor is read. `FinalizationRegistry.unregister()` links
 the entries it removed in one direction only. It and `register()` compare
 objects and symbols as pointers, without the general SameValue.
 
-`0067-map-key-buckets.patch` fixes the defect that quickjs-ng PR #1815 by
-Gabriel Elkind (pixelpax), https://github.com/quickjs-ng/quickjs/pull/1815,
-describes: the bucket of a `Map` or `Set` key was the low bits of its hash, and
-a multiplication never moves anything into those. Heap pointers are 16-byte
-aligned, so objects and symbols used 1 bucket in 16; the double of an integer
-below 2048 has 42 zero low bits, so all of those shared one bucket.
-
-#1815 runs the hash through a finalizer. Any such hash makes maps slower whose
-keys were spread well: 1,000 daily timestamps have nearly a bucket each with the
-multiplication, and a random hash gives them collisions. Choosing the hash for a
-whole map from a sample of its chains was tried too. It fails for mixed keys: a
-few small integers between timestamps changed the hash of all of them.
-
-So nothing is mixed. From 16 buckets on, the zero bits are left out, and only for
-the keys that lose the most buckets by them:
-
-- A pointer is shifted by its alignment before the multiplication. Two pointers
-  that share a bucket now shared one before.
-- For an integer below 2 ** 16 in magnitude the multiplication starts from its
-  value. Before, it started from the same bits shifted up by 21 minus the bit
-  length, so such integers used 1 bucket in 32 or fewer. Two of them with the same
-  sign and bit length that share a bucket now shared one before. The shifts of different bit
-  lengths kept multiples of a power of two apart; above the table size every bit
-  length now adds its own offset for that.
-- All other keys keep their hash: larger integers, fractions, strings and BigInts.
-  A BigInt or a double equal to a small integer is hashed like the integer.
-
-A limit of 2 ** 17 or more loses for series that mix whole numbers and fractions:
-`a + i / 4` with keys around 2 ** 17 has regular chains with the old hash, and
-reading it was 0.81x to 0.90x. The factor of 3163 stays for small integers too.
-Without it they took buckets in another order than the larger integers of the same
-map, and 1,000,000 keys `1e6 + 3 * i` read at half the speed from cache misses.
-
-The rule depends on the key and the size of the table, not on the other keys, so
-an emptied map keeps its table as before. Below 16 buckets there is no change: such
-a table has at most 16 records, and walking those costs no more than buckets do.
-
-`map_find_record_slow` and `map_find_record_other` have a loop for each kind of key,
-and only the rest, such as ropes, calls `js_same_value_zero`. The bucket of a new
-key is computed once instead of twice in `set`, `add`, `getOrInsert` and the `Set`
-operations. `map_hash_bucket` handles strings, most doubles and, below 16 buckets,
-integers, short BigInts, objects and symbols inline and calls `map_hash_bucket_slow`
-for the rest. With the call, maps of evenly spread fractions (`a + i / 1024`) were
-0.98x to build and 0.93x in `Set.prototype.intersection`, and a map with one
-integer, object or symbol took 3% to 4% more instructions on arm64, because it has
-no chain to save time on. For the same reason `map_find_record_at` looks at the
-first record of the bucket inline and calls `map_find_record_slow` only if that one
-is another key. What needs other functions, such as comparing strings, is in
-`map_find_record_other`, because saving the registers for that cost more than a
-chain of one or two records. Whether a double is an integer is read from its bits,
-because converting it there and back cost 3% in the same maps.
-
-Before, small integers, objects and symbols shared a few buckets, so an absent key
-of another kind nearly always met an empty one. Once they are spread it meets a
-record, and reading that and the mispredicted branch cost up to 24% (a string among
-2,000 objects). So the head of a bucket notes which kinds of keys were put into it,
-in the low bits of its `prev` pointer, which are zero because records are aligned,
-and a lookup ends at once when its own kind is not there. It takes no memory and no
-instruction more than the check for an empty bucket. The bits are in `prev`, not in
-`next`, because a lookup reads `next` and would have to mask it. Kinds are per bucket,
-not per map, so that a few strings between objects do not switch it off.
-`map_link_record` and `map_unlink_record` keep the bits; `list_del` on a `hash_link`
-would lose them. With 32-bit pointers only two bits are free, and small integers
-share theirs with objects.
-
-What remains is a chain that holds both kinds: an absent daily timestamp in a map of
-2,000 keys takes 13% more cycles than before if half of the keys are timestamps and
-half are objects, and 10% if the other half are the integers `16 * i`. Reading the keys
-of these maps takes 25% and 91% fewer. Keeping objects at the end of a chain and
-ending the lookup of a number there left 4% of the 13% and nothing off the 10%, so it
-is not done.
-
-Numbers can still have long chains. When
-the records of such a chain are beyond the L2 cache the short loop alone was slower
-than the old one (0.83x with 40,000 keys), so `map_prefetch_next` fetches ahead by the
-distance between the last two records, which is constant for evenly spaced keys.
-It starts after four records: in a chain of one or two it fetched memory for
-nothing, and reading 1,000,000 daily timestamps was slower.
-
-The patch also makes a string that is still in pieces (a rope) hash like the equal
-flat string: its tag and the length of every piece went into the hash, so a `Map`
-did not find one by the other. Drop the hash part when the baseline moves to a
-quickjs-ng release that contains #1815, unless that one measures slower.
-
-`0068-map-seed-per-map.patch` keeps the hash seed in each map. It was read from the
-running context, every context has its own, and a built-in function runs in the
-context it was made in. So with two contexts in one runtime, `get` of one did not
-find the keys of a `Map` of the other, `set` and `add` stored them twice, and after
-`set` had grown the table, the map's own context did not find them either. A map
-now copies the seed of the context that makes it, into four bytes that were padding
-on 64-bit targets. quickjs-ng PR #1716, https://github.com/quickjs-ng/quickjs/pull/1716,
-fixes the same defect by moving the seed to the runtime. A runtime often lives much
-longer than a context, which gives a script more time to guess its seed, so this
-patch does not do that. If a later baseline contains #1716, the patch is no longer
-needed for correct lookups and only that difference is left to weigh.
-The check for -0 in a key compares its bits: gcc compared the double before it looked
-at the type of the key, which made looking up an absent string 4 instructions longer
-than without the patch.
-A string looked up in a bucket with one string is compared without the call that
-walks a chain. On Apple silicon that call made looking up an absent string up to
-19% slower than without 0067, in some positions of the code.
-
-`0069-map-write-deleted-records.patch` makes `JS_WriteObject` leave the deleted entries
-of a `Map` or `Set` out. An iterator keeps the record it stands on after the entry is
-deleted. The writer put the number of live entries first and then wrote every record.
-The reader then read what follows the collection from the wrong place, and when a live
-entry came after the deleted one, the copy had `undefined` instead of the last.
-quickjs-ng has the same bug, as of v0.18.0 and its master branch. The writer looks for a
-deleted record only at keys that are `undefined`, and writes the most frequent values
-without the stack check that nested ones need, so the check costs nothing. A tag is
-written together with the number after it, and the size of the buffer is stored once: a
-load and a store for each byte make every byte wait for the one before, and how long
-depends on the code around it. Without this, writing 1,000 small objects took up to 14%
-more cycles on arm64 for the same work.
-
-The patch also writes the version, the checksum and the number of atoms at the start of
-the buffer. They had a second buffer, which grew a few bytes at a time, and the value was
-moved to make room for it. Only a value with atoms (property names, symbols) needs that
-now. It makes up for what the checks add to a small `Map` or object with gcc on x86_64:
-writing an empty `Map` took 35 instructions more than without the patch, and takes 362
-instead of 2,744 now. The bytes are the same.
-
-`0070-write-keeps-values.patch` makes `JS_WriteObject` write a consistent copy when a
+`0067-write-keeps-values.patch` makes `JS_WriteObject` write a consistent copy when a
 getter changes the value meanwhile. Reading an element of an array can call a getter, of
 the array itself or, for a hole, of `Array.prototype`, and the getter can change what is
 being written. The writer now takes references to all that it still needs before it
@@ -539,12 +417,19 @@ and the objects, names and `SharedArrayBuffer`s it wrote before. After a getter 
 object must have the same properties as when the writer started on it, and a `Map` or
 `Set` as many entries as announced; if not, the write throws a `TypeError`. Changed
 values are fine. The writer throws its own errors only when it is done, because
-`Error.prepareStackTrace` is script too. A value without such a getter takes no
-references. Only an object can lead to a getter, so entries and properties without one
-skip the bookkeeping, and array elements that need no getter are read directly. Strings
-are written with one store of the buffer size as well, see `0069`: with less other work
-in between, 1,000 small objects took 50% more cycles on arm64 for 30% fewer
-instructions. Some helpers are not inlined, to keep the stack of each nested level small:
-with clang it needs no more than before, with gcc on x86_64 176 bytes instead of 144.
-Reading the value back takes 352 or more. The writer also throws when its buffer cannot
-grow, where it went on with a broken one.
+`Error.prepareStackTrace` is script too. It also throws when its buffer cannot grow.
+
+A record that was deleted while an iterator or the writer holds it stays in the list of
+the collection but is not in its count, so the writer skips it.
+
+A value without such a getter takes no references. Only an object can lead to a getter,
+so entries and properties without one skip the bookkeeping, and array elements that need
+no getter are read directly. Three changes keep the checks from making a write slower:
+numbers, strings and booleans are written without a call for each; a tag with its length,
+and a short string, are written with one store of the buffer size, because on arm64 each
+byte otherwise waits for the store before it; and the header is written at the start of
+the buffer, so that only a value with property names or symbols needs a second one. The
+buffer starts at 28 bytes, a size that growing from one byte reaches as well, so a large
+value peaks no higher. The bytes are the same. Some helpers are not inlined, to keep the
+stack of each nested level small: with clang it needs no more than before, with gcc on
+x86_64 176 bytes instead of 144. Reading the value back takes 352 or more.
