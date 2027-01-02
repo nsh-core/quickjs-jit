@@ -108,7 +108,27 @@ jobs:
       - name: Initialize pinned Test262 corpus
         run: git -C sys/quickjs -c submodule.test262.update=checkout submodule update --init --depth 1 test262
       - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - run: cargo test -p quickjs-jit-runtime --release --features compiler,test-support --test test262 -- --test-threads=1
+      # GitHub's macOS arm64 runners are virtual machines without pthread JIT
+      # write protection. The runtime stays in the interpreter there, so a case
+      # that must enter native code can only time out.
+      - name: Probe executable-memory support
+        id: jit-capability
+        shell: bash
+        run: |
+          set +e
+          cargo run -p quickjs-jit-runtime --release --example host_jit_capability --features compiler,test-support
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo "native=true" >> "$GITHUB_OUTPUT"
+          elif [ "$status" -eq 77 ]; then
+            echo "native=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Host lacks pthread JIT write protection; the forced Tier 1 and Tier 2 cases are skipped."
+          else
+            exit "$status"
+          fi
+      - name: Test262 smoke
+        run: cargo test -p quickjs-jit-runtime --release --features compiler,test-support --test test262 -- --test-threads=1 ${{ steps.jit-capability.outputs.native == 'false' && '--skip forced_tier' || '' }}
 
   wasm-interpreter-only:
     runs-on: ubuntu-latest
